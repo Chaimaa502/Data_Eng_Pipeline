@@ -1,12 +1,17 @@
 from __future__ import annotations
 
 import random
-import sqlite3
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 
-from atlasflow import cdc, db, generator, gold, pipeline, report, silver, templates, verify, web
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+
+from atlasflow import db
+from atlasflow.analytics import report, templates, web
+from atlasflow.ingestion import cdc, generator
+from atlasflow.lakehouse import gold, pipeline, silver, verify
 
 
 class AtlasFlowPipelineTest(unittest.TestCase):

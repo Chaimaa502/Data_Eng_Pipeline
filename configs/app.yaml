@@ -1,0 +1,40 @@
+# AtlasFlow 2.0 application configuration (reference values)
+# Environment variables always take precedence over this file.
+
+app:
+  name: AtlasFlow
+  version: "2.0.0"
+  environment: local
+
+storage:
+  local_database: data/atlasflow.db
+  data_dir: data
+  processed_dir: data/processed
+  models_dir: models
+  reports_dir: reports
+
+ml:
+  experiment: atlasflow-delay-prediction
+  registered_model: atlasflow_delay_predictor
+  champion_alias: champion
+  history_rows: 5000
+  random_seed: 42
+  default_threshold: 0.5
+  test_ratio: 0.15
+  validation_ratio: 0.15
+
+serving:
+  dashboard_port: 8000
+  api_port: 8100
+  host: 127.0.0.1
+
+streaming:
+  kafka_bootstrap: localhost:9092
+  topic_prefix: atlasflow
+  partitions: 3
+
+docker:
+  profiles:
+    core: [postgres, kafka, debezium, flink, rustfs, iceberg-rest, trino, superset]
+    ml: [mlflow, airflow, api, dashboard]
+    observability: [prometheus, grafana]

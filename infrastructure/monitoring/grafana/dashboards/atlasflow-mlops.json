@@ -1,0 +1,39 @@
+{
+  "annotations": {"list": []},
+  "editable": true,
+  "graphTooltip": 0,
+  "panels": [
+    {
+      "type": "stat",
+      "title": "Champion model loaded",
+      "gridPos": {"h": 6, "w": 8, "x": 0, "y": 0},
+      "targets": [
+        {"expr": "atlasflow_model_loaded", "legendFormat": "loaded", "refId": "A"}
+      ],
+      "fieldConfig": {"defaults": {"mappings": [], "thresholds": {"mode": "absolute", "steps": [{"color": "red", "value": null}, {"color": "green", "value": 1}]}}}
+    },
+    {
+      "type": "stat",
+      "title": "Decision threshold",
+      "gridPos": {"h": 6, "w": 8, "x": 8, "y": 0},
+      "targets": [
+        {"expr": "atlasflow_model_threshold", "legendFormat": "threshold", "refId": "A"}
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "Model availability",
+      "gridPos": {"h": 8, "w": 16, "x": 0, "y": 6},
+      "targets": [
+        {"expr": "atlasflow_model_loaded", "legendFormat": "loaded", "refId": "A"}
+      ]
+    }
+  ],
+  "schemaVersion": 39,
+  "tags": ["atlasflow", "mlops"],
+  "templating": {"list": []},
+  "time": {"from": "now-6h", "to": "now"},
+  "title": "AtlasFlow 2.0 - MLOps",
+  "uid": "atlasflow-mlops",
+  "version": 1
+}

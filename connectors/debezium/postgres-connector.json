@@ -1,0 +1,29 @@
+{
+  "name": "atlasflow-postgres-connector",
+  "config": {
+    "connector.class": "io.debezium.connector.postgresql.PostgresConnector",
+    "tasks.max": "1",
+    "database.hostname": "postgres",
+    "database.port": "5432",
+    "database.user": "atlasflow",
+    "database.password": "atlasflow",
+    "database.dbname": "atlasflow",
+    "topic.prefix": "atlasflow",
+    "schema.include.list": "public",
+    "table.include.list": "public.customers,public.orders,public.shipments,public.inventory,public.carriers,public.tracking_events,public.disruptions",
+    "plugin.name": "pgoutput",
+    "publication.name": "atlasflow_publication",
+    "slot.name": "atlasflow_slot",
+    "tombstones.on.delete": "false",
+    "decimal.handling.mode": "double",
+    "time.precision.mode": "connect",
+    "key.converter": "org.apache.kafka.connect.json.JsonConverter",
+    "value.converter": "org.apache.kafka.connect.json.JsonConverter",
+    "key.converter.schemas.enable": "false",
+    "value.converter.schemas.enable": "false",
+    "transforms": "unwrap",
+    "transforms.unwrap.type": "io.debezium.transforms.ExtractNewRecordState",
+    "transforms.unwrap.drop.tombstones": "true",
+    "transforms.unwrap.delete.handling.mode": "rewrite"
+  }
+}

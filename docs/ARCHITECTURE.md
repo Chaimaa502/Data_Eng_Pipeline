@@ -1,185 +1,181 @@
-# Architecture
+# Architecture AtlasFlow 2.0
 
-## Objectif
+## 1. Objectif
 
-Conserver le contrat métier et le vocabulaire du projet AtlasFlow d'origine — CDC, Bronze,
-Silver, Gold, topic, partition, offset, upsert par `shipment_id` — tout en supprimant les
-services d'infrastructure.
+AtlasFlow 2.0 est une plateforme logistique qui combine :
 
-## Vue d'ensemble
+1. **Data Engineering** : ingestion CDC, streaming, Lakehouse Bronze/Silver/Gold.
+2. **MLOps** : génération d'historique, entraînement, évaluation, registry, serving.
+3. **Analytics** : dashboard décisionnel, BI, métriques d'observabilité.
+
+Le projet possède **deux chemins d'exécution** qui partagent le même code métier et le même CLI.
+
+| Chemin | Usage | Technologies |
+|---|---|---|
+| **Local déterministe** | démonstration, tests, développement rapide | Python, SQLite, triggers CDC, dashboard `http.server` |
+| **Docker Compose** | stack cible complète | PostgreSQL, Debezium, Kafka, Flink, Iceberg, RustFS, Trino, Superset, MLflow, Airflow, FastAPI, Prometheus, Grafana |
+
+Le chemin local n'est pas une maquette : il exécute réellement Bronze → Silver → Gold, le scoring ML,
+l'API et les tests. Le chemin Docker matérialise l'infrastructure de production.
+
+## 2. Vue d'ensemble
+
+```mermaid
+flowchart TB
+    subgraph Source
+        PG[(PostgreSQL)]
+        GEN[Générateur Python]
+    end
+
+    subgraph CDC
+        DBZ[Debezium]
+        KAFKA[(Kafka)]
+    end
+
+    subgraph Lakehouse
+        FLINK[Flink SQL]
+        B[(Bronze)]
+        S[(Silver)]
+        G[(Gold)]
+        S3[(RustFS S3)]
+        REST[Iceberg REST Catalog]
+    end
+
+    subgraph ML
+        HIST[Delivery history]
+        FEAT[Feature engineering]
+        TRAIN[scikit-learn]
+        MLF[MLflow]
+        REG[Registry champion]
+        API[FastAPI]
+        AF[Airflow]
+    end
+
+    subgraph Analytics
+        TRINO[Trino]
+        SUP[Superset]
+        DASH[Dashboard]
+        PROM[Prometheus]
+        GRAF[Grafana]
+    end
+
+    GEN --> PG
+    PG --> DBZ --> KAFKA --> FLINK
+    FLINK --> B --> S --> G
+    B & S & G --> S3
+    REST --- S3
+    G --> HIST --> FEAT --> TRAIN --> MLF --> REG --> API
+    AF --> HIST
+    AF --> TRAIN
+    API --> G
+    G --> TRINO --> SUP
+    G --> DASH
+    API --> DASH
+    API --> PROM --> GRAF
+```
+
+## 3. Flux de données
+
+### 3.1 Ingestion
+
+- Le générateur écrit dans les tables opérationnelles.
+- En Docker, PostgreSQL est la source et Debezium publie les changements dans Kafka
+  (`atlasflow.public.<table>`).
+- En local, 21 triggers SQLite écrivent dans `cdc_outbox`, puis `cdc.relay()` produit les mêmes
+  enveloppes Debezium dans `bronze_cdc_events`.
+
+### 3.2 Lakehouse
+
+| Couche | Contenu | Transformation |
+|---|---|---|
+| **Bronze** | Enveloppes CDC brutes, métadonnées Kafka | aucune interprétation métier |
+| **Silver** | État courant normalisé par entité | déduplication, typage, dernier événement |
+| **Gold** | Une ligne par expédition | jointures, règles de risque, raison principale |
+
+Les templates SQL sont dans `sql/bronze`, `sql/silver`, `sql/gold`, `sql/ml`. Ils ne sont pas cachés
+dans du Python : `src/atlasflow/streaming/flink_sql.py` les charge et remplace uniquement les
+variables de déploiement (`${KAFKA_BOOTSTRAP}`, `${WAREHOUSE}`).
+
+### 3.3 ML
 
 ```text
-┌─────────────────────┐
-│ Générateur Python   │
-│ baseline / incident │
-└──────────┬──────────┘
-           │ INSERT / UPDATE
-           ▼
-┌─────────────────────┐     21 triggers      ┌─────────────────────┐
-│ SQLite              │ ───────────────────► │ cdc_outbox          │
-│ 7 tables métier     │  même transaction    │ before/after JSON   │
-└─────────────────────┘                      └──────────┬──────────┘
-                                                      │ cdc.relay()
-                                                      ▼
-                                           ┌─────────────────────┐
-                                           │ Bronze              │
-                                           │ bronze_cdc_events   │
-                                           └──────────┬──────────┘
-                                                      │ silver.normalize()
-                                                      ▼
-                                           ┌─────────────────────┐
-                                           │ Silver              │
-                                           │ silver_cdc_changes  │
-                                           └──────────┬──────────┘
-                                                      │ gold.project()
-                                                      ▼
-                                           ┌─────────────────────┐
-                                           │ Gold                │
-                                           │ shipment_control_   │
-                                           │ tower               │
-                                           └──────────┬──────────┘
-                                                      │
-                          ┌───────────────────────────┼───────────────────────────┐
-                          ▼                           ▼                           ▼
-                    Dashboard HTML              API JSON                    /metrics
+Gold + historique synthétique
+  -> dataset 5 000 lignes (70 / 15 / 15 temporel)
+  -> validation Pandera
+  -> features sans actual_delivery_at
+  -> LogisticRegression / RandomForest / XGBoost
+  -> MLflow Tracking (params, metrics, artefacts)
+  -> sélection sur ROC-AUC validation
+  -> évaluation sur test futur
+  -> MLflow Registry + alias champion
+  -> FastAPI /predict et scoring Gold
+  -> ml_delay_predictions
+  -> dashboard + API + Prometheus
 ```
 
-## Composants
+### 3.4 Analytics
 
-| Module | Responsabilité |
-|---|---|
-| `config.py` | Chemins, host/port, topic, partitions, variables d'environnement |
-| `schema.sql` | Tables source, outbox, Bronze, Silver, Gold, journal |
-| `seed.py` | Snapshot initial de 34 lignes |
-| `cdc.py` | Triggers, outbox, enveloppes Debezium, partitions |
-| `bronze.py` | Lecture/comptage des enveloppes brutes |
-| `silver.py` | Normalisation des 7 formes de lignes |
-| `gold.py` | Reconstruction de l'état courant + risque + upsert |
-| `pipeline.py` | Orchestration, journal, attentes, statut |
-| `generator.py` | Événements baseline et fault bundle |
-| `web.py` | Serveur HTTP, routes, actions |
-| `templates.py` | HTML/CSS, dashboard, observabilité, docs |
-| `metrics.py` | Format texte Prometheus |
-| `verify.py` | 19 contrôles de contrat |
-| `report.py` | Rapport Markdown |
-| `cli.py` | Interface terminal |
+- Le dashboard local lit Gold et `ml_delay_predictions` sans importer scikit-learn.
+- En Docker, Trino interroge Iceberg et Superset consomme Trino.
+- Prometheus scrape `/metrics` de l'API et du dashboard ; Grafana affiche l'état du modèle.
 
-## Capture CDC
+## 4. Séparation des responsabilités
 
-Chaque table opérationnelle possède trois triggers :
+| Composant | Responsabilité | Ne fait pas |
+|---|---|---|
+| Kafka | transport d'événements | aucune transformation métier |
+| Flink | transformations continues Bronze/Silver/Gold | pas d'ordonnancement batch |
+| Airflow | workflow batch planifié | pas de streaming |
+| MLflow | expériences, artefacts, versions | pas de calcul de features |
+| FastAPI | serving et validation du contrat | pas d'entraînement |
+| SQLite local | démonstration exécutable | pas de haute disponibilité |
+| Dashboard | lecture et restitution | pas d'écriture métier |
 
-- `AFTER INSERT` → opération `c`, `before = NULL`, `after = NEW` ;
-- `AFTER UPDATE` → opération `u`, `before = OLD`, `after = NEW` ;
-- `AFTER DELETE` → opération `d`, `before = OLD`, `after = NULL`.
+## 5. Décisions d'architecture
 
-Les triggers utilisent `json_object()` pour construire les lignes. L'écriture métier et
-l'événement CDC sont dans **la même transaction SQLite**, ce qui garantit qu'aucun changement
-n'est perdu et qu'aucun événement n'existe sans changement.
+### 5.1 Pourquoi SQLite en local ?
 
-`cdc.relay()` transforme chaque ligne de l'outbox en enveloppe :
+SQLite permet d'exécuter la démonstration, les 16 tests et le pipeline ML **sans Docker**. Le
+comportement métier (CDC, Bronze/Silver/Gold, règles, ML) reste identique. Cela évite les pages
+blanches et les jobs Flink bloqués en démonstration locale.
 
-```json
-{
-  "schema": {"type": "struct", "name": "atlasflow.public.shipments.Envelope"},
-  "payload": {
-    "before": {"shipment_id": "SHP-008", "status": "in_transit", "...": "..."},
-    "after":  {"shipment_id": "SHP-008", "status": "delayed", "...": "..."},
-    "source": {"db": "atlasflow_ops", "table": "shipments", "ts_ms": 1764...},
-    "op": "u",
-    "ts_ms": 1764...
-  }
-}
-```
+### 5.2 Pourquoi un générateur synthétique ?
 
-La partition est un CRC32 du nom de table modulo 3. L'offset est l'`outbox_id`. Le relay est
-idempotent grâce à la contrainte `UNIQUE(outbox_id)` sur Bronze.
+Le jeu opérationnel contient 8 expéditions, insuffisant pour entraîner un modèle. Le générateur
+produit 5 000 parcours cohérents (dates, transporteurs, stock, perturbations) et un taux de retard
+d'environ 34 %. Les labels sont dérivés des dates, jamais l'inverse.
 
-## Silver
+### 5.3 Pourquoi un split temporel ?
 
-`silver.normalize()` traite toutes les lignes Bronze qui n'ont pas encore de contrepartie
-Silver. La validation reprend celle du SQL d'origine :
+Un split aléatoire mélangerait passé et futur. Le split est effectué sur `promised_delivery_at` :
+train = 3 500, validation = 750, test = 750. Le test représente une période future.
 
-- l'enveloppe doit être un objet JSON ;
-- `source.table` doit être l'une des 7 tables ;
-- `op` doit être `c`, `r`, `u` ou `d` ;
-- l'`entity_id` est dérivé de `after` puis `before` ;
-- pour `inventory_balances`, la clé est `warehouse_id|product_sku`.
+### 5.4 Pourquoi Logistic Regression gagne ?
 
-Les lignes invalides sont conservées avec `quality_status = 'INVALID'` et ignorées par Gold.
+Sur ces données tabulaires synthétiques, la relation est majoritairement logistique et
+interprétable. Random Forest et XGBoost sont comparés à chaque entraînement ; le meilleur ROC-AUC
+de validation est promu. Le choix n'est pas codé en dur.
 
-## Gold
+### 5.5 Pourquoi l'alias `champion` ?
 
-Gold applique la fenêtre suivante :
+Le registry MLflow versionne chaque modèle. L'alias `champion` permet au serving de charger
+`models:/atlasflow_delay_predictor@champion` sans connaître le numéro de version. Une promotion ou
+un rollback ne change qu'un alias.
 
-```sql
-ROW_NUMBER() OVER (
-  PARTITION BY source_table, entity_id
-  ORDER BY event_time DESC, silver_id DESC
-)
-```
+## 6. Modes de défaillance et réponses
 
-puis conserve `row_rank = 1 AND operation <> 'd'`. C'est l'équivalent des vues temporaires
-`latest_versions` et `current_rows` du projet Flink.
+| Panne | Détection | Réponse |
+|---|---|---|
+| Modèle absent | `/health` renvoie `model_loaded=false`, dashboard « Aucune prédiction » | `ml train` puis `ml score` |
+| Dataset invalide | Pandera échoue | bloquer l'entraînement, corriger le générateur |
+| API indisponible | healthcheck Docker / Prometheus | redémarrer le service, vérifier MLflow |
+| Kafka indisponible | healthcheck Kafka | redémarrer, vérifier les listeners |
+| Dépendance cyclique Airflow | UI Airflow | vérifier le DAG, les imports |
+| Base locale corrompue | erreurs SQLite | `python atlasflow.py reset --yes` |
 
-Les jointures sont faites en Python :
+## 7. Extensions prévues
 
-- `shipments` → `orders` (INNER JOIN, comme l'original) ;
-- `orders` → `customers` (LEFT JOIN) ;
-- `shipments` → `carriers` (LEFT JOIN) ;
-- `shipments.origin_warehouse_id + orders.product_sku` → stock (LEFT JOIN) ;
-- dernier tracking par `shipment_id` ;
-- disruptions actives agrégées par `shipment_id`.
-
-Le résultat est écrit avec `INSERT ... ON CONFLICT(shipment_id) DO UPDATE`, puis les lignes
-dont le `refresh_id` n'est pas celui du run courant sont supprimées. Cela reproduit un sink
-keyed avec upsert et propage les suppressions d'expéditions.
-
-## Risque
-
-La fonction `gold.classify()` est pure et testable. Elle applique exactement la priorité du
-SQL d'origine. Voir le tableau du [README](../README.md#7-règles-de-risque-gold).
-
-## Idempotence
-
-| Opération | Mécanisme |
-|---|---|
-| Relay Bronze | `UNIQUE(outbox_id)` + mise à jour de `published_at` |
-| Normalisation Silver | `UNIQUE(bronze_id)` + `INSERT OR IGNORE` |
-| Projection Gold | Upsert par `shipment_id` + `refresh_id` |
-| Fault bundle | Identifiant de disruption stable + désactivation des doublons |
-| Pipeline complet | Relancer ne crée pas de doublons |
-
-## Choix de conception
-
-### Pourquoi SQLite ?
-
-- zéro installation ;
-- transactions ACID ;
-- fonctions JSON et fenêtres SQL disponibles dans Python 3.10+ ;
-- un fichier facile à sauvegarder ou supprimer.
-
-### Pourquoi des triggers plutôt qu'un appel direct ?
-
-Le générateur ne connaît pas la couche CDC. Il écrit dans les tables métier, comme le faisait
-le générateur d'origine avec PostgreSQL. Les triggers capturent **toutes** les écritures,
-y compris celles faites manuellement avec `sqlite3`, ce qui est plus proche de Debezium.
-
-### Pourquoi un dashboard serveur ?
-
-Le rendu HTML côté serveur supprime toute dépendance à un frontend, à un cache Superset ou à
-un conteneur supplémentaire. Si la base est vide, la page affiche un état vide et les commandes
-à lancer.
-
-## Limites
-
-- Ce n'est pas un cluster distribué : un seul processus, une seule base.
-- Les partitions sont logiques, pas physiques.
-- La latence est celle du cycle `run` (instantané en mode démo, toutes les 5 s en `--watch`).
-- Le projet est pédagogique et local ; il n'est pas durci pour une exposition publique.
-
-## Évolutions possibles
-
-- Remplacer SQLite par DuckDB/PostgreSQL sans changer les contrats.
-- Ajouter un vrai bus (Redis Streams, NATS) derrière `cdc.relay()`.
-- Ajouter des tests de charge avec 100 000 événements.
-- Exposer le dashboard derrière un reverse proxy authentifié.
+- **Evidently** : drift des features et des prédictions.
+- **Great Expectations** : contrôles SQL sur les tables Gold.
+- **GitHub Actions** : lint, tests, build des images.
+- **Kubernetes** : hors périmètre tant que Docker Compose suffit.

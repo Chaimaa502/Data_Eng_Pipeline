@@ -1,10 +1,17 @@
-# Local database and generated artefacts
+# Local databases and generated artefacts
 data/*.db
 data/*.db-wal
 data/*.db-shm
+data/processed/
+data/raw/
+mlruns/
+mlartifacts/
+models/*.joblib
+models/*.json
 reports/*.md
 reports/*.csv
 reports/*.json
+reports/*.log
 
 # Python
 __pycache__/
@@ -14,6 +21,9 @@ venv/
 .pytest_cache/
 .coverage
 htmlcov/
+*.egg-info/
+build/
+dist/
 
 # Local configuration
 .env

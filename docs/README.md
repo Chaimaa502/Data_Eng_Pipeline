@@ -1,12 +1,12 @@
-# Documentation AtlasFlow Python Edition
+# Documentation AtlasFlow 2.0
 
 | Document | Contenu |
 |---|---|
-| [ARCHITECTURE.md](ARCHITECTURE.md) | Architecture, flux de données, décisions de conception |
-| [RUNBOOK.md](RUNBOOK.md) | Procédure pas à pas, de l'initialisation au dashboard |
-| [DATA-MODEL.md](DATA-MODEL.md) | Tables SQLite, colonnes, contrats Bronze/Silver/Gold |
-| [API.md](API.md) | Endpoints HTTP, filtres, exemples `curl` |
-| [MIGRATION.md](MIGRATION.md) | Correspondance fichier d'origine → module Python |
-| [TROUBLESHOOTING.md](TROUBLESHOOTING.md) | Problèmes fréquents et solutions |
+| [ARCHITECTURE.md](ARCHITECTURE.md) | architecture, flux, décisions, modes de défaillance |
+| [DATA-MODEL.md](DATA-MODEL.md) | tables, features, dictionnaire de données, split |
+| [API.md](API.md) | contrats FastAPI et API JSON du dashboard |
+| [RUNBOOK.md](RUNBOOK.md) | installation, exploitation, promotion de modèle |
+| [TROUBLESHOOTING.md](TROUBLESHOOTING.md) | diagnostic et résolution des incidents |
+| [MIGRATION.md](MIGRATION.md) | correspondance v1 → 2.0 |
 
-Retour au [README principal](../README.md).
+Retour au [README](../README.md).

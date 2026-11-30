@@ -1,0 +1,16 @@
+FROM flink:1.18.1-scala_2.12
+
+ARG ICEBERG_VERSION=1.6.1
+ARG HADOOP_VERSION=3.3.6
+
+RUN curl -fsSL \
+      "https://repo1.maven.org/maven2/org/apache/iceberg/iceberg-flink-runtime-1.18/${ICEBERG_VERSION}/iceberg-flink-runtime-1.18-${ICEBERG_VERSION}.jar" \
+      -o /opt/flink/lib/iceberg-flink-runtime.jar \
+    && curl -fsSL \
+      "https://repo1.maven.org/maven2/org/apache/iceberg/iceberg-aws-bundle/${ICEBERG_VERSION}/iceberg-aws-bundle-${ICEBERG_VERSION}.jar" \
+      -o /opt/flink/lib/iceberg-aws-bundle.jar \
+    && curl -fsSL \
+      "https://repo1.maven.org/maven2/org/apache/hadoop/hadoop-aws/${HADOOP_VERSION}/hadoop-aws-${HADOOP_VERSION}.jar" \
+      -o /opt/flink/lib/hadoop-aws.jar
+
+COPY infrastructure/docker/flink/flink-conf.yaml /opt/flink/conf/flink-conf.yaml
