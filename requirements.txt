@@ -1,0 +1,5 @@
+# AtlasFlow Python Edition uses the Python standard library only.
+# There is nothing to install.
+#
+# Optional development tools (not required):
+#   pytest>=8      # if you prefer pytest over unittest

@@ -1,0 +1,25 @@
+# Local database and generated artefacts
+data/*.db
+data/*.db-wal
+data/*.db-shm
+reports/*.md
+reports/*.csv
+reports/*.json
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Local configuration
+.env
+
+# Editors / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

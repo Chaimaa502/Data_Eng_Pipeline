@@ -1,0 +1,33 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "atlasflow-python"
+version = "2.0.0"
+description = "AtlasFlow logistics control tower rewritten in pure Python with SQLite CDC, Bronze/Silver/Gold layers, and a built-in dashboard."
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [
+  { name = "AtlasFlow Python Edition contributors" },
+]
+keywords = ["data-engineering", "cdc", "sqlite", "logistics", "dashboard", "python"]
+classifiers = [
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.10",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Operating System :: OS Independent",
+]
+dependencies = []
+
+[project.scripts]
+atlasflow = "atlasflow.cli:main"
+
+[tool.setuptools]
+packages = ["atlasflow"]
+include-package-data = true
+
+[tool.setuptools.package-data]
+atlasflow = ["schema.sql"]
