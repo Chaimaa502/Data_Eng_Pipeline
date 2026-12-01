@@ -267,12 +267,13 @@ python atlasflow.py docker up --profile full
 | Dashboard AtlasFlow | http://127.0.0.1:8000 |
 | FastAPI (Swagger) | http://127.0.0.1:8100/docs |
 | MLflow | http://127.0.0.1:5000 |
+| Kafka UI | http://127.0.0.1:8090 |
 | Airflow | http://127.0.0.1:8085 (`admin` / `admin`) |
 | Superset | http://127.0.0.1:8088 (`admin` / `admin`) |
 | Trino | http://127.0.0.1:8080 |
 | Flink UI | http://127.0.0.1:8081 |
 | Debezium Connect | http://127.0.0.1:8083 |
-| RustFS Console | http://127.0.0.1:9001 |
+| RustFS Console | http://127.0.0.1:9001/rustfs/console/ |
 | Prometheus | http://127.0.0.1:9090 |
 | Grafana | http://127.0.0.1:3000 (`admin` / `admin`) |
 

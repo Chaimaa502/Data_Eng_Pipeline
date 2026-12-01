@@ -87,6 +87,19 @@ services:
       timeout: 10s
       retries: 20
 
+  kafka-ui:
+    image: kafbat/kafka-ui:v1.5.1
+    profiles: ["core", "full"]
+    depends_on:
+      kafka:
+        condition: service_healthy
+    environment:
+      KAFKA_CLUSTERS_0_NAME: atlasflow
+      KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: kafka:29092
+      KAFKA_CLUSTERS_0_READONLY: "false"
+    ports:
+      - "${KAFKA_UI_PORT:-8090}:8080"
+
   debezium:
     image: debezium/connect:2.6
     profiles: ["core", "full"]
@@ -234,6 +247,10 @@ services:
       - --serve-artifacts
       - --artifacts-destination
       - s3://mlflow/
+      - --default-artifact-root
+      - mlflow-artifacts:/
+      - --allowed-hosts
+      - mlflow,mlflow:5000,localhost,localhost:5000,127.0.0.1,127.0.0.1:5000,api,dashboard,airflow
 
   airflow:
     build:
@@ -247,6 +264,7 @@ services:
       AIRFLOW__CORE__EXECUTOR: LocalExecutor
       AIRFLOW__CORE__LOAD_EXAMPLES: "false"
       AIRFLOW__CORE__DAGS_FOLDER: /opt/airflow/dags
+      AIRFLOW__CORE__DAGBAG_IMPORT_TIMEOUT: "120"
       AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://${POSTGRES_USER:-atlasflow}:${POSTGRES_PASSWORD:-atlasflow}@postgres:5432/airflow
       AIRFLOW__WEBSERVER__EXPOSE_CONFIG: "true"
       PYTHONPATH: /opt/atlasflow/src
@@ -277,7 +295,8 @@ services:
       dockerfile: infrastructure/docker/api/Dockerfile
     profiles: ["ml", "full"]
     depends_on:
-      - mlflow
+      mlflow:
+        condition: service_healthy
     environment:
       ATLASFLOW_MLFLOW_TRACKING_URI: http://mlflow:5000
       ATLASFLOW_DATA_DIR: /opt/atlasflow/data
@@ -306,7 +325,12 @@ services:
     volumes:
       - ./data:/opt/atlasflow/data
       - ./models:/opt/atlasflow/models
-    command: ["python", "atlasflow.py", "serve", "--host", "0.0.0.0", "--port", "8000"]
+    command: ["python", "-m", "atlasflow", "serve", "--host", "0.0.0.0", "--port", "8000"]
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8000/api/health >/dev/null || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
 
   # --------------------------------------------------------------- observability
   prometheus:

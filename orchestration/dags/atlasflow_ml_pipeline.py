@@ -1,5 +1,10 @@
 """Airflow DAG orchestrating the AtlasFlow ML lifecycle.
 
+Heavy libraries (pandas, scikit-learn, xgboost, mlflow) are imported **inside**
+the task callables. Importing them at module level makes DagBag parsing take
+longer than Airflow's default 30 s import timeout and prevents the DAG from
+loading.
+
 Responsibilities are deliberately separated:
 
 * Kafka/Flink handle continuous streaming.
@@ -14,15 +19,6 @@ from datetime import datetime, timedelta
 from airflow import DAG
 from airflow.operators.python import PythonOperator
 
-from atlasflow import config, db
-from atlasflow.lakehouse import pipeline
-from atlasflow.ml.data.build_dataset import build_dataset
-from atlasflow.ml.models.evaluate import evaluate_best
-from atlasflow.ml.models.predict import score_gold_shipments
-from atlasflow.ml.models.train import train_models
-from atlasflow.ml.quality.validate import validate_dataset_file
-from atlasflow.ml.tracking import mlflow_manager
-
 DEFAULT_ARGS = {
     "owner": "atlasflow",
     "depends_on_past": False,
@@ -33,6 +29,9 @@ DEFAULT_ARGS = {
 
 
 def prepare_training_data(**context) -> str:
+    from atlasflow import config
+    from atlasflow.ml.data.build_dataset import build_dataset
+
     frame, path = build_dataset(
         n_rows=config.ML_HISTORY_ROWS,
         seed=config.ML_RANDOM_SEED,
@@ -43,6 +42,8 @@ def prepare_training_data(**context) -> str:
 
 
 def check_data_quality(**context) -> dict:
+    from atlasflow.ml.quality.validate import validate_dataset_file
+
     path = context["ti"].xcom_pull(key="dataset_path")
     result = validate_dataset_file(path)
     if not result.valid:
@@ -51,6 +52,8 @@ def check_data_quality(**context) -> dict:
 
 
 def train_model(**context) -> dict:
+    from atlasflow.ml.models.train import train_models
+
     path = context["ti"].xcom_pull(key="dataset_path")
     metadata = train_models(dataset_path=path, register=False, verbose=False)
     context["ti"].xcom_push(key="model_uri", value=metadata["model_uri"])
@@ -63,6 +66,8 @@ def train_model(**context) -> dict:
 
 
 def evaluate_model(**context) -> dict:
+    from atlasflow.ml.models.evaluate import evaluate_best
+
     result = evaluate_best()
     minimum_auc = 0.65
     if result["metrics"]["roc_auc"] < minimum_auc:
@@ -73,6 +78,8 @@ def evaluate_model(**context) -> dict:
 
 
 def promote_model(**context) -> dict:
+    from atlasflow.ml.tracking import mlflow_manager
+
     metadata = mlflow_manager.read_metadata()
     registration = mlflow_manager.register_champion(
         metadata["model_uri"],
@@ -88,6 +95,10 @@ def promote_model(**context) -> dict:
 
 
 def score_current_shipments(**context) -> dict:
+    from atlasflow import db
+    from atlasflow.lakehouse import pipeline
+    from atlasflow.ml.models.predict import score_gold_shipments
+
     connection = db.connect()
     try:
         pipeline.ensure_ready(connection)

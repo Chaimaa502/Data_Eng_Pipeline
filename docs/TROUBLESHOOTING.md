@@ -89,6 +89,7 @@ Ne pas tuer un processus qui appartient à un autre projet. Modifier plutôt le 
 | Dashboard | 8000 |
 | FastAPI | 8100 |
 | MLflow | 5000 |
+| Kafka UI | 8090 |
 | Airflow | 8085 |
 | Superset | 8088 |
 | Trino | 8080 |

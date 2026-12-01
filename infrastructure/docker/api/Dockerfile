@@ -15,6 +15,12 @@ COPY src ./src
 COPY atlasflow.py ./
 RUN pip install ".[ml,api,cli]"
 
+# The root ``atlasflow.py`` launcher shadows the installed package when the
+# working directory is /opt/atlasflow. This shim re-points ``atlasflow`` to
+# ``src/atlasflow`` so that ``uvicorn atlasflow.serving.api.main:app`` and
+# ``python -m atlasflow`` both resolve the real package.
+COPY atlasflow ./atlasflow
+
 EXPOSE 8100
 HEALTHCHECK --interval=30s --timeout=5s --retries=5 \
     CMD curl -fsS http://127.0.0.1:8100/health || exit 1

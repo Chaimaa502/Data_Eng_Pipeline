@@ -22,9 +22,18 @@ def configure_mlflow() -> tuple[MlflowClient, str]:
     client = MlflowClient()
     experiment = client.get_experiment_by_name(config.MLFLOW_EXPERIMENT)
     if experiment is None:
+        # A SQL-backed tracking server (Docker) decides its own artifact root
+        # (``--default-artifact-root``). Forcing a local ``file://`` path there
+        # would write artifacts inside the client container, where the server
+        # and the API cannot read them. Only pin the local directory when the
+        # tracking URI is a local store.
+        remote = config.MLFLOW_TRACKING_URI.startswith(("http://", "https://"))
+        artifact_location = (
+            None if remote else config.MLARTIFACTS_DIR.resolve().as_uri()
+        )
         experiment_id = client.create_experiment(
             config.MLFLOW_EXPERIMENT,
-            artifact_location=config.MLARTIFACTS_DIR.resolve().as_uri(),
+            artifact_location=artifact_location,
         )
     else:
         experiment_id = experiment.experiment_id

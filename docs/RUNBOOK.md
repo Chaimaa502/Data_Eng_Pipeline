@@ -66,6 +66,22 @@ python atlasflow.py ml score
 python atlasflow.py ml train --regenerate
 ```
 
+### Registry MLflow en Docker
+
+Le serveur MLflow de la stack Docker stocke ses métadonnées dans PostgreSQL et ses artefacts
+dans RustFS (S3). L'API tente `models:/atlasflow_delay_predictor@champion`, puis retombe sur
+`models/delay_model.joblib` si le registry est vide.
+
+Pour peupler le registry Docker avec un champion entraîné dans les versions de l'image :
+
+```powershell
+docker compose --profile full exec -T api python -m atlasflow ml train
+docker compose --profile full restart api
+```
+
+Les artefacts passent par le proxy MLflow (`mlflow-artifacts:/`) vers le bucket S3 `mlflow`
+de RustFS ; ils survivent donc aux redémarrages des conteneurs.
+
 ## 5. Docker Compose
 
 ```powershell
@@ -112,12 +128,13 @@ Invoke-RestMethod http://127.0.0.1:8083/connectors/atlasflow-postgres-connector/
 | Dashboard | http://127.0.0.1:8000 | — |
 | FastAPI | http://127.0.0.1:8100/docs | — |
 | MLflow | http://127.0.0.1:5000 | — |
+| Kafka UI | http://127.0.0.1:8090 | — |
 | Airflow | http://127.0.0.1:8085 | `admin` / `admin` |
 | Superset | http://127.0.0.1:8088 | `admin` / `admin` |
 | Trino | http://127.0.0.1:8080 | — |
 | Flink | http://127.0.0.1:8081 | — |
 | Debezium | http://127.0.0.1:8083 | — |
-| RustFS Console | http://127.0.0.1:9001 | `atlasflow` / `atlasflow123` |
+| RustFS Console | http://127.0.0.1:9001/rustfs/console/ | `atlasflow` / `atlasflow123` |
 | Prometheus | http://127.0.0.1:9090 | — |
 | Grafana | http://127.0.0.1:3000 | `admin` / `admin` |
 
@@ -146,6 +163,25 @@ python atlasflow.py ml score
 
 Le projet force `serialization_format="pickle"` car `skops` refuse certains types scikit-learn.
 Les warnings sont attendus.
+
+### `/predict` échoue avec `Can't get attribute '_RemainderColsList'`
+
+Le pickle a été entraîné avec une autre version de scikit-learn que celle de l'image. Les deux
+doivent rester dans `scikit-learn>=1.3,<1.6`. Reconstruire l'API :
+
+```powershell
+docker compose --profile full build api
+docker compose --profile full up -d --no-deps --force-recreate api
+```
+
+### MLflow renvoie 403 `Invalid Host header`
+
+Ajouter l'hôte **avec son port** dans `--allowed-hosts` (`compose.yaml`), par exemple
+`127.0.0.1:5000`, puis recréer le service :
+
+```powershell
+docker compose --profile full up -d --no-deps --force-recreate mlflow
+```
 
 ### Conflit de port
 
