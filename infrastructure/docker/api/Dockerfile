@@ -13,7 +13,7 @@ RUN apt-get update \
 COPY pyproject.toml README.md ./
 COPY src ./src
 COPY atlasflow.py ./
-RUN pip install ".[ml,api,cli]"
+RUN pip install ".[ml,api,cli,postgres,streaming]"
 
 # The root ``atlasflow.py`` launcher shadows the installed package when the
 # working directory is /opt/atlasflow. This shim re-points ``atlasflow`` to

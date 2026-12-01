@@ -8,6 +8,14 @@ services:
   postgres:
     image: postgres:16-alpine
     profiles: ["core", "ml", "full"]
+    command:
+      - postgres
+      - -c
+      - wal_level=logical
+      - -c
+      - max_wal_senders=10
+      - -c
+      - max_replication_slots=10
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-atlasflow}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-atlasflow}
@@ -22,6 +30,28 @@ services:
       interval: 5s
       timeout: 5s
       retries: 20
+
+  postgres-init:
+    image: postgres:16-alpine
+    profiles: ["core", "full"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      PGPASSWORD: ${POSTGRES_PASSWORD:-atlasflow}
+    volumes:
+      - ./infrastructure/docker/postgres:/sql:ro
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - >
+        until pg_isready -h postgres -U ${POSTGRES_USER:-atlasflow} -d ${POSTGRES_DB:-atlasflow}; do sleep 2; done;
+        psql -h postgres -U ${POSTGRES_USER:-atlasflow} -d ${POSTGRES_DB:-atlasflow}
+        -v ON_ERROR_STOP=1 -f /sql/99_streaming.sql;
+        psql -h postgres -U ${POSTGRES_USER:-atlasflow} -d postgres -tAc
+        "SELECT 1 FROM pg_database WHERE datname='iceberg_catalog'" | grep -q 1
+        || psql -h postgres -U ${POSTGRES_USER:-atlasflow} -d postgres -c
+        "CREATE DATABASE iceberg_catalog";
+        echo "PostgreSQL streaming prerequisites ready"
 
   rustfs:
     image: rustfs/rustfs:latest
@@ -87,6 +117,19 @@ services:
       timeout: 10s
       retries: 20
 
+  kafka-init:
+    image: apache/kafka:3.8.0
+    profiles: ["core", "full"]
+    depends_on:
+      kafka:
+        condition: service_healthy
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - >
+        for table in customers orders shipments inventory carriers warehouses tracking_events disruptions;
+        do /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:29092 --create --if-not-exists --topic atlasflow.public.$$table --partitions 3 --replication-factor 1 >/dev/null;
+        done; echo "AtlasFlow CDC topics ready"
+
   kafka-ui:
     image: kafbat/kafka-ui:v1.5.1
     profiles: ["core", "full"]
@@ -129,18 +172,56 @@ services:
       timeout: 5s
       retries: 20
 
+  debezium-init:
+    image: python:3.11-alpine
+    profiles: ["core", "full"]
+    depends_on:
+      debezium:
+        condition: service_healthy
+      postgres-init:
+        condition: service_completed_successfully
+      kafka-init:
+        condition: service_completed_successfully
+    environment:
+      PYTHONPATH: /app/src
+    volumes:
+      - ./src:/app/src:ro
+      - ./connectors:/connectors:ro
+    command:
+      - python
+      - -m
+      - atlasflow.streaming.debezium_client
+      - --register
+      - --url
+      - http://debezium:8083
+      - --config
+      - /connectors/debezium/postgres-connector.json
+
+  flink-permissions:
+    image: alpine:3.20
+    profiles: ["core", "full"]
+    command:
+      - sh
+      - -c
+      - mkdir -p /opt/flink/checkpoints && chown -R 9999:9999 /opt/flink/checkpoints
+    volumes:
+      - flink-checkpoints:/opt/flink/checkpoints
+
   flink-jobmanager:
     build:
       context: .
       dockerfile: infrastructure/docker/flink/Dockerfile
     profiles: ["core", "full"]
     command: jobmanager
+    depends_on:
+      flink-permissions:
+        condition: service_completed_successfully
     environment:
       FLINK_PROPERTIES: |
         jobmanager.rpc.address: flink-jobmanager
         jobmanager.rpc.port: 6123
-        taskmanager.numberOfTaskSlots: 2
-        parallelism.default: 2
+        taskmanager.numberOfTaskSlots: 10
+        parallelism.default: 1
     ports:
       - "${FLINK_PORT:-8081}:8081"
     volumes:
@@ -158,26 +239,118 @@ services:
     environment:
       FLINK_PROPERTIES: |
         jobmanager.rpc.address: flink-jobmanager
-        taskmanager.numberOfTaskSlots: 2
-        parallelism.default: 2
+        taskmanager.numberOfTaskSlots: 10
+        parallelism.default: 1
     volumes:
       - ./sql:/opt/atlasflow/sql:ro
       - flink-checkpoints:/opt/flink/checkpoints
 
+  flink-sql-gateway:
+    build:
+      context: .
+      dockerfile: infrastructure/docker/flink/Dockerfile
+    profiles: ["core", "full"]
+    command: ["sql-gateway.sh", "start-foreground"]
+    depends_on:
+      flink-jobmanager:
+        condition: service_started
+      flink-taskmanager:
+        condition: service_started
+    environment:
+      FLINK_PROPERTIES: |
+        jobmanager.rpc.address: flink-jobmanager
+        rest.address: flink-jobmanager
+        rest.port: 8081
+        sql-gateway.endpoint.rest.address: 0.0.0.0
+        sql-gateway.endpoint.rest.port: 8083
+        sql-gateway.session.idle-timeout: 1 day
+    ports:
+      - "${FLINK_SQL_GATEWAY_PORT:-8082}:8083"
+    volumes:
+      - ./sql:/opt/atlasflow/sql:ro
+      - flink-checkpoints:/opt/flink/checkpoints
+
+  flink-supervisor:
+    build:
+      context: .
+      dockerfile: infrastructure/docker/api/Dockerfile
+    profiles: ["core", "full"]
+    depends_on:
+      flink-sql-gateway:
+        condition: service_started
+      postgres-init:
+        condition: service_completed_successfully
+      kafka-init:
+        condition: service_completed_successfully
+      debezium-init:
+        condition: service_completed_successfully
+    environment:
+      PYTHONPATH: /opt/atlasflow/src
+      ATLASFLOW_FLINK_SQL_GATEWAY: http://flink-sql-gateway:8083
+      ATLASFLOW_FLINK_REST: http://flink-jobmanager:8081
+      ATLASFLOW_KAFKA_BOOTSTRAP: kafka:29092
+      ATLASFLOW_ICEBERG_WAREHOUSE: s3://warehouse/
+      ATLASFLOW_KAFKA_PREFIX: atlasflow
+    volumes:
+      - ./src:/opt/atlasflow/src:ro
+      - ./sql:/opt/atlasflow/sql:ro
+    command:
+      - python
+      - -m
+      - atlasflow
+      - streaming
+      - flink
+      - supervise
+      - --interval
+      - "30"
+    restart: unless-stopped
+
+  generator:
+    build:
+      context: .
+      dockerfile: infrastructure/docker/api/Dockerfile
+    profiles: ["core", "full"]
+    depends_on:
+      postgres-init:
+        condition: service_completed_successfully
+      debezium-init:
+        condition: service_completed_successfully
+    environment:
+      PYTHONPATH: /opt/atlasflow/src
+      ATLASFLOW_POSTGRES_DSN: postgresql://${POSTGRES_USER:-atlasflow}:${POSTGRES_PASSWORD:-atlasflow}@postgres:5432/${POSTGRES_DB:-atlasflow}
+    volumes:
+      - ./src:/opt/atlasflow/src:ro
+    command:
+      - python
+      - -m
+      - atlasflow
+      - postgres
+      - stream
+      - --interval
+      - "5"
+    restart: unless-stopped
+
   # ------------------------------------------------------------------ lakehouse
   iceberg-rest:
-    image: tabulario/iceberg-rest:1.6.0
+    build:
+      context: .
+      dockerfile: infrastructure/docker/iceberg-rest/Dockerfile
     profiles: ["core", "full"]
     depends_on:
       storage-init:
         condition: service_completed_successfully
+      postgres:
+        condition: service_healthy
     environment:
       CATALOG_WAREHOUSE: s3://warehouse/
+      CATALOG_URI: jdbc:postgresql://postgres:5432/iceberg_catalog
+      CATALOG_JDBC_USER: ${POSTGRES_USER:-atlasflow}
+      CATALOG_JDBC_PASSWORD: ${POSTGRES_PASSWORD:-atlasflow}
       CATALOG_IO__IMPL: org.apache.iceberg.aws.s3.S3FileIO
       CATALOG_S3_ENDPOINT: http://rustfs:9000
-      CATALOG_S3_ACCESS_KEY_ID: ${RUSTFS_ACCESS_KEY:-atlasflow}
-      CATALOG_S3_SECRET_ACCESS_KEY: ${RUSTFS_SECRET_KEY:-atlasflow123}
-      CATALOG_S3_PATH_STYLE_ACCESS: "true"
+      CATALOG_S3_ACCESS__KEY__ID: ${RUSTFS_ACCESS_KEY:-atlasflow}
+      CATALOG_S3_SECRET__ACCESS__KEY: ${RUSTFS_SECRET_KEY:-atlasflow123}
+      CATALOG_S3_PATH__STYLE__ACCESS: "true"
       AWS_REGION: us-east-1
     ports:
       - "${ICEBERG_PORT:-8181}:8181"
@@ -280,6 +453,9 @@ services:
       - ./src:/opt/atlasflow/src:ro
       - ./data:/opt/atlasflow/data
       - ./models:/opt/atlasflow/models
+      - ./reports:/opt/atlasflow/reports
+      - ./mlruns:/opt/atlasflow/mlruns
+      - ./mlartifacts:/opt/atlasflow/mlartifacts
     command:
       - bash
       - -c

@@ -44,12 +44,16 @@ app = typer.Typer(
 ml_app = typer.Typer(no_args_is_help=True, help="Machine Learning lifecycle commands.")
 pipeline_app = typer.Typer(no_args_is_help=True, help="Bronze / Silver / Gold commands.")
 docker_app = typer.Typer(no_args_is_help=True, help="Docker Compose infrastructure commands.")
-streaming_app = typer.Typer(no_args_is_help=True, help="Kafka topics and Flink SQL templates.")
+streaming_app = typer.Typer(no_args_is_help=True, help="Kafka, Debezium and Flink commands.")
+flink_app = typer.Typer(no_args_is_help=True, help="Submit and observe Flink SQL jobs.")
+postgres_app = typer.Typer(no_args_is_help=True, help="PostgreSQL operational source commands.")
 
+streaming_app.add_typer(flink_app, name="flink")
 app.add_typer(ml_app, name="ml")
 app.add_typer(pipeline_app, name="pipeline")
 app.add_typer(docker_app, name="docker")
 app.add_typer(streaming_app, name="streaming")
+app.add_typer(postgres_app, name="postgres")
 
 
 # --------------------------------------------------------------------------- utils
@@ -660,6 +664,117 @@ def streaming_render(
         typer.echo(rendered)
 
 
+@streaming_app.command("debezium-register")
+def streaming_debezium_register(
+    url: str = typer.Option("http://localhost:8083", help="Debezium Connect REST URL."),
+    config_path: str = typer.Option(
+        "connectors/debezium/postgres-connector.json",
+        help="Connector JSON file.",
+    ),
+) -> None:
+    """Create/update the PostgreSQL Debezium connector."""
+    from .streaming import debezium_client
+
+    typer.echo(json.dumps(debezium_client.register(url, config_path), indent=2))
+
+
+@streaming_app.command("debezium-status")
+def streaming_debezium_status(
+    url: str = typer.Option("http://localhost:8083", help="Debezium Connect REST URL."),
+) -> None:
+    """Show the Debezium connector and task states."""
+    from .streaming import debezium_client
+
+    typer.echo(json.dumps(debezium_client.connector_status(url), indent=2))
+
+
+@streaming_app.command("kafka-verify")
+def streaming_kafka_verify(
+    bootstrap: Optional[str] = typer.Option(None, help="Kafka bootstrap servers."),
+) -> None:
+    """Check that the CDC topics exist and contain messages."""
+    from .streaming import kafka_admin
+
+    result = kafka_admin.verify(bootstrap)
+    typer.echo(json.dumps(result, indent=2))
+    if result["missing_topics"] or result["total_events"] == 0:
+        raise typer.Exit(code=1)
+
+
+@flink_app.command("submit")
+def flink_submit(
+    all_jobs: bool = typer.Option(False, "--all", help="Submit all streaming jobs."),
+    job: Optional[list[str]] = typer.Option(None, "--job", help="Specific job key."),
+    include_batch: bool = typer.Option(False, "--include-batch", help="Also run Gold batches."),
+    wait: bool = typer.Option(False, "--wait", help="Wait for the jobs to be RUNNING."),
+) -> None:
+    """Submit the real Flink SQL jobs through the SQL Gateway."""
+    from .streaming import flink_submitter
+
+    keys = list(job or [])
+    if all_jobs:
+        keys = list(flink_submitter.STREAMING_KEYS)
+    if include_batch:
+        keys.extend(flink_submitter.BATCH_KEYS)
+    if not keys:
+        raise typer.BadParameter("Use --all or --job <key>.")
+    result = flink_submitter.submit_many(keys)
+    typer.echo(json.dumps(result, indent=2, default=str))
+    if wait:
+        names = [
+            name
+            for key in keys
+            if flink_submitter.definition(key).streaming
+            for name in flink_submitter.definition(key).job_names
+        ]
+        typer.echo(json.dumps(flink_submitter.wait_for_jobs(names), indent=2))
+
+
+@flink_app.command("status")
+def flink_status() -> None:
+    """Show the jobs visible in the Flink UI."""
+    from .streaming import job_manager
+
+    typer.echo(json.dumps(job_manager.status(), indent=2))
+
+
+@flink_app.command("ensure")
+def flink_ensure() -> None:
+    """Submit any missing streaming job (idempotent)."""
+    from .streaming import job_manager
+
+    typer.echo(json.dumps(job_manager.ensure_streaming(), indent=2, default=str))
+
+
+@flink_app.command("batch")
+def flink_batch() -> None:
+    """Run the Gold batch jobs once."""
+    from .streaming import job_manager
+
+    typer.echo(json.dumps(job_manager.run_batch(), indent=2, default=str))
+
+
+@flink_app.command("supervise")
+def flink_supervise(
+    interval: float = typer.Option(30.0, help="Health-check interval in seconds."),
+    batch_interval: float = typer.Option(120.0, help="Gold batch interval in seconds."),
+) -> None:
+    """Keep streaming jobs alive and refresh the Gold batches."""
+    from .streaming import job_manager
+
+    job_manager.supervise(interval=interval, batch_interval=batch_interval)
+
+
+@flink_app.command("cancel")
+def flink_cancel(
+    job_id: str = typer.Argument(..., help="Flink job id."),
+) -> None:
+    """Cancel a Flink job by id."""
+    from .streaming.flink_client import FlinkRestClient
+
+    typer.echo(json.dumps(FlinkRestClient().cancel(job_id), indent=2))
+
+
 # ---------------------------------------------------------------------------- Docker
 def _compose(args: list[str]) -> int:
     return _run(["docker", "compose", *args], cwd=config.ROOT)
@@ -713,6 +828,66 @@ def docker_logs(
     if service:
         command.append(service)
     raise typer.Exit(code=_compose(command))
+
+
+# ------------------------------------------------------------------------ PostgreSQL
+@postgres_app.command("init")
+def postgres_init(
+    orders: int = typer.Option(500, help="Number of historical orders to seed."),
+    seed: int = typer.Option(7, help="Deterministic seed for the initial dataset."),
+) -> None:
+    """Create the stable PostgreSQL reference data and historical orders."""
+    from .ingestion import postgres_generator
+
+    connection = postgres_generator.connect()
+    try:
+        counts = postgres_generator.seed_initial(connection, orders=orders, seed=seed)
+        typer.echo(json.dumps(counts, indent=2))
+        typer.echo(json.dumps(postgres_generator.status(connection), indent=2))
+    finally:
+        connection.close()
+
+
+@postgres_app.command("batch")
+def postgres_batch(
+    batches: int = typer.Option(1, help="Number of micro-batches to run."),
+    interval: float = typer.Option(5.0, help="Seconds between micro-batches."),
+) -> None:
+    """Write one or more committed micro-batches (orders, stock, tracking, deletes)."""
+    from .ingestion import postgres_generator
+
+    connection = postgres_generator.connect()
+    try:
+        for batch in range(1, batches + 1):
+            counts = postgres_generator.run_batch(connection, batch_number=batch)
+            typer.echo(f"batch {batch}: {json.dumps(counts)}")
+            if batch < batches:
+                time.sleep(interval)
+    finally:
+        connection.close()
+
+
+@postgres_app.command("stream")
+def postgres_stream(
+    interval: float = typer.Option(5.0, help="Seconds between micro-batches."),
+    once: bool = typer.Option(False, "--once", help="Run a single batch and exit."),
+) -> None:
+    """Continuously modify PostgreSQL so Debezium has a real CDC stream."""
+    from .ingestion import postgres_generator
+
+    postgres_generator.stream(interval_seconds=interval, once=once)
+
+
+@postgres_app.command("status")
+def postgres_status() -> None:
+    """Show row counts of the seven operational tables."""
+    from .ingestion import postgres_generator
+
+    connection = postgres_generator.connect()
+    try:
+        typer.echo(json.dumps(postgres_generator.status(connection), indent=2))
+    finally:
+        connection.close()
 
 
 # ------------------------------------------------------------------------------- main

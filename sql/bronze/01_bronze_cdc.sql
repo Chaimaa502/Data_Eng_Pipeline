@@ -4,7 +4,7 @@
 --
 -- Template variables: ${KAFKA_BOOTSTRAP}, ${WAREHOUSE}
 
-CREATE CATALOG IF NOT EXISTS atlasflow WITH (
+CREATE CATALOG atlasflow WITH (
   'type' = 'iceberg',
   'catalog-type' = 'rest',
   'uri' = 'http://iceberg-rest:8181',

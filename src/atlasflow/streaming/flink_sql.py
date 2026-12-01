@@ -15,6 +15,14 @@ TEMPLATE_VARIABLES: dict[str, str] = {
         "ATLASFLOW_KAFKA_BOOTSTRAP", "kafka:29092"
     ),
     "WAREHOUSE": os.environ.get("ATLASFLOW_ICEBERG_WAREHOUSE", "s3://warehouse/"),
+    "ICEBERG_REST_URI": os.environ.get(
+        "ATLASFLOW_ICEBERG_REST_URI", "http://iceberg-rest:8181"
+    ),
+    "RUSTFS_ENDPOINT": os.environ.get(
+        "ATLASFLOW_RUSTFS_ENDPOINT", "http://rustfs:9000"
+    ),
+    "RUSTFS_ACCESS_KEY": os.environ.get("RUSTFS_ACCESS_KEY", "atlasflow"),
+    "RUSTFS_SECRET_KEY": os.environ.get("RUSTFS_SECRET_KEY", "atlasflow123"),
     "FLINK_PARALLELISM": os.environ.get("ATLASFLOW_FLINK_PARALLELISM", "2"),
 }
 

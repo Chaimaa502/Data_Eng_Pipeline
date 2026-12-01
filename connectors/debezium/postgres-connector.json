@@ -10,20 +10,21 @@
     "database.dbname": "atlasflow",
     "topic.prefix": "atlasflow",
     "schema.include.list": "public",
-    "table.include.list": "public.customers,public.orders,public.shipments,public.inventory,public.carriers,public.tracking_events,public.disruptions",
+    "table.include.list": "public.customers,public.orders,public.shipments,public.inventory,public.carriers,public.warehouses,public.tracking_events,public.disruptions",
     "plugin.name": "pgoutput",
     "publication.name": "atlasflow_publication",
+    "publication.autocreate.mode": "disabled",
     "slot.name": "atlasflow_slot",
+    "snapshot.mode": "initial",
     "tombstones.on.delete": "false",
+    "heartbeat.interval.ms": "10000",
     "decimal.handling.mode": "double",
     "time.precision.mode": "connect",
+    "schema.history.internal.kafka.bootstrap.servers": "kafka:29092",
+    "schema.history.internal.kafka.topic": "atlasflow_schema_history",
     "key.converter": "org.apache.kafka.connect.json.JsonConverter",
     "value.converter": "org.apache.kafka.connect.json.JsonConverter",
     "key.converter.schemas.enable": "false",
-    "value.converter.schemas.enable": "false",
-    "transforms": "unwrap",
-    "transforms.unwrap.type": "io.debezium.transforms.ExtractNewRecordState",
-    "transforms.unwrap.drop.tombstones": "true",
-    "transforms.unwrap.delete.handling.mode": "rewrite"
+    "value.converter.schemas.enable": "false"
   }
 }
