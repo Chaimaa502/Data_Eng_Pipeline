@@ -13,4 +13,10 @@ RUN curl -fsSL \
       "https://repo1.maven.org/maven2/org/apache/hadoop/hadoop-aws/${HADOOP_VERSION}/hadoop-aws-${HADOOP_VERSION}.jar" \
       -o /opt/flink/lib/hadoop-aws.jar
 
+# The checkpoint directory is backed by a named volume. Docker creates an empty
+# volume as root-owned, but the Flink process runs as the unprivileged "flink"
+# user, so the directory must exist with the right ownership in the image.
+RUN mkdir -p /opt/flink/checkpoints \
+    && chown -R flink:flink /opt/flink/checkpoints
+
 COPY infrastructure/docker/flink/flink-conf.yaml /opt/flink/conf/flink-conf.yaml
