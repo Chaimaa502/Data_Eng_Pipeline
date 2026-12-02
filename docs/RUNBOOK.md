@@ -149,6 +149,19 @@ SELECT carrier_name, warehouse_region, late_rate
 FROM iceberg.gold.delivery_performance ORDER BY late_rate DESC;
 ```
 
+Réparer des livraisons marquées « delivered » avant leur date promise (PostgreSQL, Silver,
+Gold, puis agrégat `delivery_performance`) :
+
+```powershell
+python atlasflow.py pipeline repair-deliveries
+```
+
+La commande est idempotente : elle déplace la date promise à `actual_delivery_at - offset`
+(offsets déterministes par `shipment_id`, bornés par `order_created_at`), applique la même
+règle à PostgreSQL via `psql` (`sql/repair/premature_deliveries.sql`) et laisse Flink propager
+la correction CDC vers Silver/Gold. Trino 452 ne peut pas `UPDATE`/`MERGE` ces tables Iceberg
+écrites par Flink (`ICEBERG_BAD_DATA`, equality deletes).
+
 ### Enregistrer le connecteur Debezium
 
 ```powershell
@@ -191,6 +204,13 @@ Le DAG ML ne génère plus de dataset synthétique : `build_from_gold()` exécut
 `actual_delivery_at > promised_delivery_at`; `actual_delivery_at` n'est jamais une feature.
 Le statut utilisé à l'entraînement est reconstruit à partir des événements de tracking
 antérieurs à la date promise, pour éviter la fuite de la classe « delivered ».
+
+Le dataset Gold utilise un **split stratifié** (`stratified_split`, 70/15/15) et non un split
+temporel : après la réparation des livraisons prématurées, la date promise a été recalculée à
+partir de la date réelle, donc un découpage chronologique séparait les classes au lieu des
+périodes (validation et test sans aucun positif → ROC-AUC indéfini). Le split stratifié conserve
+le taux de retard (~60 %) dans les trois partitions. `temporal_split` reste utilisé par le démo
+local synthétique, où les dates sont indépendantes du label.
 
 Les prédictions sont écrites dans la table Iceberg `iceberg.gold.ml_predictions`. Dans Docker,
 l'API FastAPI lit ce backend (`ATLASFLOW_PREDICTIONS_BACKEND=iceberg`) au lieu de SQLite :

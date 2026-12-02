@@ -13,10 +13,10 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent
 SRC = ROOT / "src"
 
-# ``python -m atlasflow`` resolves this launcher before the ``src/atlasflow``
-# package, which would shadow it. Re-execute from ``src`` so the real package
-# (and ``python -m atlasflow.cli``) is importable.
-if __name__ == "__main__" and __spec__ is not None:
+# ``python -m atlasflow`` and ``python atlasflow.py`` both resolve this
+# launcher before the ``src/atlasflow`` package, which would shadow it.
+# Re-execute from ``src`` so the real package is importable in every case.
+if __name__ == "__main__":
     import subprocess
 
     raise SystemExit(

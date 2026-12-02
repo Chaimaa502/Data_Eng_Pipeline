@@ -205,6 +205,48 @@ def temporal_split(
     return result
 
 
+def stratified_split(
+    frame: pd.DataFrame,
+    train_ratio: float = 0.70,
+    validation_ratio: float = 0.15,
+    random_state: int = 42,
+) -> pd.DataFrame:
+    """Assign a label-stratified train/validation/test split.
+
+    The Gold history is not stationary in time: the promise date was recomputed
+    from the actual delivery date during the label repair, so a chronological
+    cut separates the classes instead of the periods.  Stratifying on
+    ``is_late`` keeps the late rate identical in every partition and is the only
+    split that yields a measurable ROC-AUC on this dataset.  ``temporal_split``
+    stays the default for the synthetic local demo where timestamps are
+    independent from the label.
+    """
+    if not 0 < train_ratio < 1 or not 0 < validation_ratio < 1:
+        raise ValueError("split ratios must be between 0 and 1")
+    if train_ratio + validation_ratio >= 1:
+        raise ValueError("train + validation ratios must be lower than 1")
+    if "is_late" not in frame.columns:
+        raise ValueError("is_late column is required for a stratified split")
+
+    result = frame.reset_index(drop=True).copy()
+    result["data_split"] = ""
+    rng = np.random.default_rng(random_state)
+    for _, group in result.groupby("is_late", sort=True):
+        shuffled = rng.permutation(group.index.to_numpy())
+        total = len(shuffled)
+        train_end = int(total * train_ratio)
+        validation_end = int(total * (train_ratio + validation_ratio))
+        result.loc[shuffled[:train_end], "data_split"] = "train"
+        result.loc[shuffled[train_end:validation_end], "data_split"] = "validation"
+        result.loc[shuffled[validation_end:], "data_split"] = "test"
+
+    if (result["data_split"] == "").any():
+        raise ValueError("stratified split left rows without a partition")
+    if result["data_split"].nunique() != 3:
+        raise ValueError("stratified split produced an empty partition")
+    return result
+
+
 def split_frames(frame: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
     train = frame[frame["data_split"] == "train"].copy()
     validation = frame[frame["data_split"] == "validation"].copy()

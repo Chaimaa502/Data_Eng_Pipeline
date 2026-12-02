@@ -20,7 +20,7 @@ from typing import Any
 import pandas as pd
 
 from .. import config
-from ..ml.data.build_dataset import temporal_split
+from ..ml.data.build_dataset import stratified_split
 from .trino import TrinoClient, trino_client
 
 GOLD = "iceberg.gold.shipment_control_tower"
@@ -245,7 +245,7 @@ def load_training_frame(
     *,
     min_rows: int = 100,
 ) -> tuple[pd.DataFrame, dict[str, Any]]:
-    """Read Gold, clean it, assign a temporal split and return the frame."""
+    """Read Gold, clean it, assign a stratified split and return the frame."""
     client = client or trino_client()
     rows = client.query(training_sql())
     frame, dropped = _clean_training(_frame(rows))
@@ -254,7 +254,7 @@ def load_training_frame(
             f"Gold returned only {len(frame)} usable training rows "
             f"(minimum {min_rows}); dropped={dropped}"
         )
-    frame = temporal_split(frame)
+    frame = stratified_split(frame)
     frame["generated_at"] = pd.Timestamp.now(tz="UTC").strftime("%Y-%m-%dT%H:%M:%SZ")
     frame = frame[list(HISTORY_COLUMNS)]
     report = {
@@ -262,6 +262,7 @@ def load_training_frame(
         "rows": int(len(frame)),
         "dropped": dropped,
         "late_rate": round(float(frame["is_late"].mean()), 4),
+        "split_strategy": "stratified",
         "splits": {
             str(key): int(value)
             for key, value in frame["data_split"].value_counts().items()

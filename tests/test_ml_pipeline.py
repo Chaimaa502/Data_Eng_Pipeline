@@ -12,6 +12,7 @@ from atlasflow.ml import store as ml_store
 from atlasflow.ml.data.build_dataset import (
     generate_delivery_history,
     split_frames,
+    stratified_split,
     temporal_split,
 )
 from atlasflow.ml.features.engineering import (
@@ -42,6 +43,23 @@ class DeliveryDatasetTest(unittest.TestCase):
             validation["promised_delivery_at"].max(),
             test["promised_delivery_at"].min(),
         )
+
+    def test_stratified_split_keeps_both_classes(self) -> None:
+        frame = stratified_split(self.frame)
+        train, validation, test = split_frames(frame)
+        self.assertEqual(len(train) + len(validation) + len(test), len(self.frame))
+        for name, subset in (
+            ("train", train),
+            ("validation", validation),
+            ("test", test),
+        ):
+            with self.subTest(split=name):
+                self.assertEqual(set(subset["is_late"].unique()), {0, 1})
+                self.assertAlmostEqual(
+                    subset["is_late"].mean(),
+                    self.frame["is_late"].mean(),
+                    delta=0.05,
+                )
 
     def test_label_matches_dates(self) -> None:
         expected = (

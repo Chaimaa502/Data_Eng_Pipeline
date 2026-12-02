@@ -390,6 +390,31 @@ def pipeline_run(
     pipeline_start(stage=stage, watch=watch, interval=interval)
 
 
+@pipeline_app.command("repair-deliveries")
+def pipeline_repair_deliveries() -> None:
+    """Backfill deliveries marked before their promised date (PG + Iceberg).
+
+    Applies the same deterministic rule to PostgreSQL (source of truth), Silver
+    and Gold, then rebuilds the Gold performance aggregate.
+    """
+    from .ingestion import postgres_generator
+    from .orchestration import repair
+
+    connection = postgres_generator.connect()
+    try:
+        postgres = postgres_generator.repair_premature_deliveries(connection)
+    finally:
+        connection.close()
+    lakehouse = repair.repair_lakehouse()
+    typer.echo(
+        json.dumps(
+            {"postgres": postgres, "lakehouse": lakehouse},
+            indent=2,
+            default=str,
+        )
+    )
+
+
 @app.command("verify")
 def verify_command(quiet: bool = typer.Option(False, "--quiet")) -> None:
     """Run the health and contract checks."""
@@ -843,6 +868,24 @@ def postgres_init(
     try:
         counts = postgres_generator.seed_initial(connection, orders=orders, seed=seed)
         typer.echo(json.dumps(counts, indent=2))
+        typer.echo(json.dumps(postgres_generator.status(connection), indent=2))
+    finally:
+        connection.close()
+
+
+@postgres_app.command("repair-deliveries")
+def postgres_repair_deliveries() -> None:
+    """Fix shipments marked delivered before their promised date.
+
+    The repair is deterministic and idempotent; it moves the promise back to a
+    realistic value derived from the actual delivery time.
+    """
+    from .ingestion import postgres_generator
+
+    connection = postgres_generator.connect()
+    try:
+        result = postgres_generator.repair_premature_deliveries(connection)
+        typer.echo(json.dumps(result, indent=2))
         typer.echo(json.dumps(postgres_generator.status(connection), indent=2))
     finally:
         connection.close()

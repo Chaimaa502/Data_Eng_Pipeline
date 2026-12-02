@@ -29,6 +29,15 @@ DEFAULT_DSN = os.environ.get(
     "postgresql://atlasflow:atlasflow@localhost:5432/atlasflow",
 )
 
+# A shipment may only be marked delivered once its promise is safely in the
+# past.  Marking a future-promised shipment as delivered at "now" produces
+# "delivered 10 days early" rows and destroys the late/on-time label used by
+# the ML pipeline.
+DELIVERY_SETTLE_WINDOW = timedelta(hours=8)
+# Delivery offset (minutes) relative to the promised date.  Positive values
+# are late deliveries, negative/zero are early or on-time.
+DELIVERY_OFFSETS_MINUTES = (-120, 0, 45, 180, 480)
+
 CUSTOMERS = (
     ("CUST-001", "Northwind Retail", "US"),
     ("CUST-002", "Rhein Logistik", "DE"),
@@ -203,12 +212,18 @@ def seed_initial(connection, orders: int = 500, seed: int = 7) -> dict[str, int]
             continue
 
         shipment_id = f"SHP-{index:06d}"
-        if status == "delivered":
+        if status == "delivered" and promised_at <= now - DELIVERY_SETTLE_WINDOW:
             shipment_status = "delivered"
             shipped_at = created_at + timedelta(hours=8)
             actual_delivery_at = promised_at + timedelta(
-                minutes=rng.choice([-120, 0, 45, 180, 480])
+                minutes=rng.choice(DELIVERY_OFFSETS_MINUTES)
             )
+        elif status == "delivered":
+            # The promise is still in the future: the shipment cannot be
+            # delivered yet, keep it in transit so the label stays meaningful.
+            shipment_status = "in_transit"
+            shipped_at = created_at + timedelta(hours=8)
+            actual_delivery_at = None
         elif status == "delayed":
             shipment_status = "delayed"
             shipped_at = created_at + timedelta(hours=12)
@@ -341,6 +356,78 @@ def _next_id(cursor, sequence: str, prefix: str, width: int = 6) -> str:
     return f"{prefix}-{int(cursor.fetchone()[0]):0{width}d}"
 
 
+def delivery_offset(shipment_id: str) -> int:
+    """Return the deterministic delivery offset (minutes) for a shipment.
+
+    The numeric suffix of ``SHP-000123`` is stable across PostgreSQL, Debezium,
+    Silver and Gold, so the same offset can be applied everywhere without
+    depending on a database-specific hash function.
+    """
+    try:
+        index = int(shipment_id.rsplit("-", 1)[-1])
+    except (TypeError, ValueError):
+        index = sum(ord(character) for character in str(shipment_id))
+    return DELIVERY_OFFSETS_MINUTES[index % len(DELIVERY_OFFSETS_MINUTES)]
+
+
+def repair_premature_deliveries(connection) -> dict[str, int]:
+    """Fix shipments that were marked delivered before their promised date.
+
+    Older generator batches delivered shipments at ``now`` even when the
+    promise was days ahead, producing ``actual_delivery_at`` far before
+    ``promised_delivery_at``.  Such rows make the late/on-time label
+    meaningless.  The promise is moved back to ``actual - offset`` (clamped to
+    the order creation time), with the same deterministic offsets as the seed.
+
+    The operation is idempotent: a repaired row no longer satisfies the
+    selection predicate.
+    """
+    now = _utcnow()
+    with connection, connection.cursor() as cursor:
+        cursor.execute(
+            """
+            SELECT s.shipment_id, s.order_id, s.actual_delivery_at,
+                   o.order_created_at
+              FROM shipments AS s
+              JOIN orders AS o ON o.order_id = s.order_id
+             WHERE s.actual_delivery_at IS NOT NULL
+               AND s.actual_delivery_at < s.promised_delivery_at - interval '2 hours'
+            """
+        )
+        rows = cursor.fetchall()
+        if not rows:
+            return {"repaired": 0, "shipments_updated": 0, "orders_updated": 0}
+
+        shipments: list[tuple[datetime, datetime, str]] = []
+        orders: list[tuple[datetime, str]] = []
+        for shipment_id, order_id, actual, created in rows:
+            offset = timedelta(minutes=delivery_offset(shipment_id))
+            new_promised = max(created + timedelta(hours=1), actual - offset)
+            shipments.append((new_promised, now, shipment_id))
+            orders.append((new_promised, order_id))
+
+        cursor.executemany(
+            """
+            UPDATE shipments
+               SET promised_delivery_at = %s, updated_at = %s
+             WHERE shipment_id = %s
+            """,
+            shipments,
+        )
+        shipments_updated = cursor.rowcount
+        cursor.executemany(
+            "UPDATE orders SET promised_delivery_at = %s WHERE order_id = %s",
+            orders,
+        )
+        orders_updated = cursor.rowcount
+
+    return {
+        "repaired": len(rows),
+        "shipments_updated": int(shipments_updated),
+        "orders_updated": int(orders_updated),
+    }
+
+
 def run_batch(connection, batch_number: int = 1, rng: random.Random | None = None) -> dict[str, int]:
     """Create one committed micro-batch of business changes.
 
@@ -438,7 +525,7 @@ def run_batch(connection, batch_number: int = 1, rng: random.Random | None = Non
         # Move existing shipments and emit tracking events.
         cursor.execute(
             """
-            SELECT shipment_id, warehouse_id
+            SELECT shipment_id, warehouse_id, promised_delivery_at
               FROM shipments
              WHERE shipment_status IN ('booked', 'in_transit', 'delayed')
              ORDER BY random()
@@ -446,10 +533,20 @@ def run_batch(connection, batch_number: int = 1, rng: random.Random | None = Non
             """,
             (rng.randint(2, 6),),
         )
-        for shipment_id, warehouse_id in cursor.fetchall():
+        for shipment_id, warehouse_id, promised_at in cursor.fetchall():
             new_status = rng.choice(["in_transit", "in_transit", "delayed", "delivered"])
+            if new_status == "delivered" and promised_at > now - DELIVERY_SETTLE_WINDOW:
+                # Never deliver before the promised date: keep the shipment in
+                # transit until the promise is in the past.
+                new_status = "in_transit"
             delay = rng.choice([0, 30, 90, 180, 360]) if new_status == "delayed" else 0
-            actual = now if new_status == "delivered" else None
+            if new_status == "delivered":
+                actual = promised_at + timedelta(
+                    minutes=rng.choice(DELIVERY_OFFSETS_MINUTES)
+                )
+                actual = min(actual, now)
+            else:
+                actual = None
             cursor.execute(
                 """
                 UPDATE shipments
