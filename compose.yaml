@@ -303,6 +303,8 @@ services:
       - supervise
       - --interval
       - "30"
+      - --batch-interval
+      - "300"
     restart: unless-stopped
 
   generator:

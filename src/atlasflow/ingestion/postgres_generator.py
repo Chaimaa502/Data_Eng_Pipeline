@@ -417,6 +417,24 @@ def run_batch(connection, batch_number: int = 1, rng: random.Random | None = Non
             )
             counts["inventory_updates"] += cursor.rowcount
 
+        # Reorder point: restock every SKU that fell below its safety stock.
+        # Without this the generator drains all SKUs to zero and the Gold risk
+        # model reports "inventory shortage" for almost every shipment.
+        cursor.execute(
+            "SELECT sku FROM inventory WHERE available_to_promise < %s", (60,)
+        )
+        for (sku,) in cursor.fetchall():
+            cursor.execute(
+                """
+                UPDATE inventory
+                   SET available_to_promise = %s,
+                       updated_at = %s
+                 WHERE sku = %s
+                """,
+                (rng.randint(120, 400), now, sku),
+            )
+            counts["inventory_updates"] += cursor.rowcount
+
         # Move existing shipments and emit tracking events.
         cursor.execute(
             """

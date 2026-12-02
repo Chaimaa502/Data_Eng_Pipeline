@@ -7,7 +7,7 @@
 | Python | 3.11.5 (3.10+) |
 | Docker | 29.8.2 |
 | Docker Compose | v5.6.0 |
-| RAM Docker recommandée | 8 Go minimum |
+| RAM Docker recommandée | 12 Go minimum (16 Go recommandé) |
 
 ## 2. Installation locale
 
@@ -107,6 +107,48 @@ python atlasflow.py docker down --volumes
 
 Compose gère les dépendances déclarées, mais le premier build peut prendre plusieurs minutes.
 
+### Pipeline streaming & lakehouse (phase 1)
+
+Le socle temps réel est :
+
+`PostgreSQL (CDC) → Debezium → Kafka → Flink SQL → Iceberg (REST) → RustFS → Trino`
+
+- Le catalogue Iceberg est stocké dans **PostgreSQL** (base `iceberg_catalog`, backend JDBC).
+  Ne pas revenir à SQLite : plusieurs jobs Flink committent en parallèle et SQLite renvoie
+  `SQLITE_BUSY` (`The database file is locked`).
+- Bronze, `shipments` et `tracking` tournent en **streaming** (3 jobs, 1 slot chacun).
+- Les 6 dimensions Silver et les 2 tables Gold tournent en **batch borné** (rejeu Kafka
+  `earliest-offset` → `latest-offset`) toutes les 5 minutes via `flink-supervisor`.
+- Les dimensions dédupliquent le **dernier événement par clé** (`ROW_NUMBER() OVER (... ORDER BY ts_ms DESC)`)
+  avant l'upsert : sans cela l'ordre d'arrivée des partitions peut conserver une ancienne valeur.
+- Le catalogue survit aux redémarrages : l'état est dans le volume `postgres-data`, les données
+  physiques dans `rustfs-data`.
+
+Soumettre / vérifier :
+
+```powershell
+# streaming
+docker compose --profile full run --rm --no-deps flink-supervisor `
+  python -m atlasflow.streaming.flink_submitter --job bronze --job silver-shipments --job silver-tracking
+
+# batch (dimensions + Gold)
+docker compose --profile full run --rm --no-deps flink-supervisor `
+  python -m atlasflow.streaming.job_manager --batch
+
+# état Flink
+Invoke-RestMethod http://127.0.0.1:8081/jobs/overview
+```
+
+Contrôle Trino (catalogue `iceberg`) :
+
+```sql
+SELECT count(*) FROM iceberg.bronze.cdc_events;
+SELECT count(*) FROM iceberg.silver.shipments_current;
+SELECT risk_level, count(*) FROM iceberg.gold.shipment_control_tower GROUP BY 1;
+SELECT carrier_name, warehouse_region, late_rate
+FROM iceberg.gold.delivery_performance ORDER BY late_rate DESC;
+```
+
 ### Enregistrer le connecteur Debezium
 
 ```powershell
@@ -200,6 +242,33 @@ Vérifier :
 Vérifier que `flink-jobmanager` et `flink-taskmanager` sont démarrés, puis consulter
 `http://127.0.0.1:8081`. Le premier build télécharge les jars Iceberg et Hadoop AWS.
 
+### Iceberg REST renvoie `500 Unknown failure` / `SQLITE_BUSY`
+
+Le catalogue tournait sur un fichier SQLite, incapable de gérer les commits concurrents de
+plusieurs jobs Flink. Vérifier que `iceberg-rest` pointe bien sur PostgreSQL :
+
+```powershell
+docker compose logs iceberg-rest | Select-String "Creating catalog with properties"
+# doit contenir uri=jdbc:postgresql://postgres:5432/iceberg_catalog
+```
+
+Si la base manque :
+
+```powershell
+docker compose exec postgres psql -U atlasflow -d postgres -c "CREATE DATABASE iceberg_catalog;"
+docker compose --profile full up -d --force-recreate iceberg-rest
+```
+
+### Les dimensions Silver gardent d'anciennes valeurs
+
+Les jobs batch doivent dédupliquer par `ts_ms` avant l'upsert. Vérifier le `ROW_NUMBER()` dans
+`sql/silver/transform_dimensions.sql`, puis relancer :
+
+```powershell
+docker compose --profile full run --rm --no-deps flink-supervisor `
+  python -m atlasflow.streaming.job_manager --batch
+```
+
 ### Reset local
 
 ```powershell
@@ -227,6 +296,6 @@ Invoke-RestMethod http://127.0.0.1:8100/predictions
 | Tracking MLflow | `data/mlflow.db` + `mlartifacts/` | copie des deux |
 | Modèle local | `models/delay_model.joblib` + `models/model_metadata.json` | copie |
 | Dataset | `data/processed/delivery_history.csv` | copie |
-| Volumes Docker | `postgres-data`, `rustfs-data`, `grafana-data` | `docker run --rm -v ...` |
+| Volumes Docker | `postgres-data` (dont la base `iceberg_catalog`), `rustfs-data`, `grafana-data` | `docker run --rm -v ...` |
 
 Restauration : replacer les fichiers, puis `python atlasflow.py ml score`.
