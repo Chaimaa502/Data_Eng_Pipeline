@@ -135,8 +135,22 @@ def predict_batch(request: BatchPredictionRequest) -> BatchPredictionResponse:
 
 
 @router.post("/score/gold", tags=["model"])
-def score_gold(persist: bool = Query(True, description="Persist predictions in SQLite.")) -> dict:
+def score_gold(persist: bool = Query(True, description="Persist predictions.")) -> dict:
     """Score the current Gold shipments (the batch path used by Airflow)."""
+    import os
+
+    if os.environ.get("ATLASFLOW_PREDICTIONS_BACKEND", "sqlite") == "iceberg":
+        from ...orchestration import predictions as iceberg_predictions
+
+        try:
+            return iceberg_predictions.score_and_persist(
+                get_predictor(), replace=persist
+            )
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(
+                status_code=503, detail=f"Iceberg scoring failed: {exc}"
+            ) from exc
+
     connection = db.connect()
     try:
         predictor = get_predictor()
@@ -149,6 +163,21 @@ def score_gold(persist: bool = Query(True, description="Persist predictions in S
 
 @router.get("/predictions", tags=["model"])
 def predictions() -> dict:
+    import os
+
+    if os.environ.get("ATLASFLOW_PREDICTIONS_BACKEND", "sqlite") == "iceberg":
+        from ...orchestration import predictions as iceberg_predictions
+
+        try:
+            return {
+                "summary": iceberg_predictions.prediction_summary(),
+                "predictions": iceberg_predictions.latest_predictions(limit=500),
+            }
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(
+                status_code=503, detail=f"Iceberg predictions unavailable: {exc}"
+            ) from exc
+
     connection = db.connect()
     try:
         return {

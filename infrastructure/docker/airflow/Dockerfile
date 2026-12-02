@@ -19,6 +19,7 @@ RUN pip install --no-cache-dir \
     "xgboost-cpu>=3.0" \
     "psycopg2-binary>=2.9" \
     "boto3>=1.34" \
+    "kafka-python>=2.0" \
     "opentelemetry-exporter-otlp-proto-http>=1.45" \
     "opentelemetry-exporter-otlp-proto-grpc>=1.45"
 

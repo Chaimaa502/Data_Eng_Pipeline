@@ -163,7 +163,55 @@ Vérification :
 Invoke-RestMethod http://127.0.0.1:8083/connectors/atlasflow-postgres-connector/status
 ```
 
-## 6. URLs et identifiants
+## 6. Orchestration Airflow
+
+Les cinq DAGs vivent dans `orchestration/dags/` et utilisent les modules réutilisables
+`src/atlasflow/orchestration/` (client Trino, probes de services, jobs Flink, datasets Gold,
+qualité SQL, persistance des prédictions, bootstrap Superset).
+
+| DAG | Rôle | Planification |
+|---|---|---|
+| `atlasflow_ingestion_pipeline` | PostgreSQL → Debezium → Kafka → jobs Flink streaming → Bronze | toutes les 15 min |
+| `atlasflow_lakehouse_pipeline` | batch Flink (dimensions + Gold) → vérification Iceberg/Trino/RustFS | toutes les heures |
+| `atlasflow_data_quality` | contrats SQL Bronze/Silver/Gold + cohérence `delivery_performance` | toutes les heures à :30 |
+| `atlasflow_ml_pipeline` | dataset **Gold** → Pandera → entraînement → MLflow → scoring → `gold.ml_predictions` | quotidien |
+| `atlasflow_monitoring` | santé services, KPI Gold, prédictions, fraîcheur, stockage | toutes les 10 min |
+
+Exécuter un DAG réellement (sans attendre le scheduler) :
+
+```powershell
+docker compose exec airflow airflow dags list
+docker compose exec airflow airflow dags test atlasflow_data_quality 2026-12-02
+docker compose exec airflow airflow dags test atlasflow_ml_pipeline 2026-12-02
+docker compose exec airflow airflow tasks test atlasflow_lakehouse_pipeline run_flink_batch 2026-12-02
+```
+
+Le DAG ML ne génère plus de dataset synthétique : `build_from_gold()` exécute du SQL sur
+`iceberg.gold.shipment_control_tower` via Trino. La cible `is_late` vient de
+`actual_delivery_at > promised_delivery_at`; `actual_delivery_at` n'est jamais une feature.
+Le statut utilisé à l'entraînement est reconstruit à partir des événements de tracking
+antérieurs à la date promise, pour éviter la fuite de la classe « delivered ».
+
+Les prédictions sont écrites dans la table Iceberg `iceberg.gold.ml_predictions`. Dans Docker,
+l'API FastAPI lit ce backend (`ATLASFLOW_PREDICTIONS_BACKEND=iceberg`) au lieu de SQLite :
+
+```powershell
+Invoke-RestMethod -Method Post "http://127.0.0.1:8100/score/gold?persist=true"
+Invoke-RestMethod "http://127.0.0.1:8100/predictions"
+```
+
+### Superset
+
+Le service `superset-init` enregistre la connexion Trino (`trino://admin@trino:8080/iceberg`),
+crée les datasets `gold.shipment_control_tower`, `gold.delivery_performance`,
+`gold.ml_predictions` et le dashboard **AtlasFlow Control Tower** :
+
+```powershell
+docker compose --profile full up -d superset superset-init
+docker compose logs -f superset-init
+```
+
+## 7. URLs et identifiants
 
 | Service | URL | Identifiants |
 |---|---|---|
@@ -180,7 +228,7 @@ Invoke-RestMethod http://127.0.0.1:8083/connectors/atlasflow-postgres-connector/
 | Prometheus | http://127.0.0.1:9090 | — |
 | Grafana | http://127.0.0.1:3000 | `admin` / `admin` |
 
-## 7. Dépannage
+## 8. Dépannage
 
 ### `python atlasflow.py` affiche l'aide
 
@@ -277,7 +325,7 @@ python atlasflow.py setup
 python atlasflow.py demo
 ```
 
-## 8. Vérifications de santé
+## 9. Vérifications de santé
 
 ```powershell
 python atlasflow.py status
@@ -288,7 +336,7 @@ Invoke-RestMethod http://127.0.0.1:8100/health
 Invoke-RestMethod http://127.0.0.1:8100/predictions
 ```
 
-## 9. Sauvegarde et restauration
+## 10. Sauvegarde et restauration
 
 | Donnée | Emplacement | Sauvegarde |
 |---|---|---|

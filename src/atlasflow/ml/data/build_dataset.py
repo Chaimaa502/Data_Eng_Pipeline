@@ -256,7 +256,11 @@ def build_dataset(
     path: Path | None = None,
     write_sqlite: bool = True,
 ) -> tuple[pd.DataFrame, Path]:
-    """Generate, persist and optionally mirror the dataset into SQLite."""
+    """Generate, persist and optionally mirror the dataset into SQLite.
+
+    This is the *local demo* path.  The Docker/Airflow pipeline uses
+    :func:`build_from_gold`, which reads the real Gold Iceberg tables.
+    """
     config.ensure_directories()
     frame = generate_delivery_history(n_rows=n_rows, seed=seed)
     target = save_dataset(frame, path)
@@ -267,3 +271,18 @@ def build_dataset(
         finally:
             connection.close()
     return frame, target
+
+
+def build_from_gold(
+    path: Path | None = None,
+) -> tuple[pd.DataFrame, Path, dict[str, Any]]:
+    """Build the training dataset from the real Gold Iceberg tables via Trino.
+
+    Imported lazily so the local demo does not require a running Trino.
+    """
+    from ...orchestration.datasets import load_training_frame
+
+    config.ensure_directories()
+    frame, report = load_training_frame()
+    target = save_dataset(frame, path)
+    return frame, target, report

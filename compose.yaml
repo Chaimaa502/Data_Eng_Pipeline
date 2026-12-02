@@ -368,7 +368,9 @@ services:
       - ./infrastructure/trino/etc/catalog:/etc/trino/catalog:ro
 
   superset:
-    image: apache/superset:4.0.2
+    build:
+      context: .
+      dockerfile: infrastructure/docker/superset/Dockerfile
     profiles: ["core", "full"]
     depends_on:
       - trino
@@ -380,6 +382,14 @@ services:
     volumes:
       - ./infrastructure/superset/superset_config.py:/app/pythonpath/superset_config.py:ro
       - superset-home:/app/superset_home
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - python -c "import urllib.request; urllib.request.urlopen('http://localhost:8088/health')"
+      interval: 30s
+      timeout: 10s
+      retries: 20
+      start_period: 120s
     command:
       - /bin/sh
       - -c
@@ -389,6 +399,30 @@ services:
         --email admin@atlasflow.local --password admin || true) &&
         superset init &&
         superset run -h 0.0.0.0 -p 8088
+
+  superset-init:
+    build:
+      context: .
+      dockerfile: infrastructure/docker/superset/Dockerfile
+    profiles: ["core", "full"]
+    depends_on:
+      superset:
+        condition: service_healthy
+      trino:
+        condition: service_started
+    environment:
+      PYTHONPATH: /opt/atlasflow/src
+      ATLASFLOW_SUPERSET_URL: http://superset:8088
+      ATLASFLOW_SUPERSET_USER: admin
+      ATLASFLOW_SUPERSET_PASSWORD: admin
+      ATLASFLOW_SUPERSET_TRINO_URI: trino://admin@trino:8080/iceberg
+    volumes:
+      - ./src:/opt/atlasflow/src:ro
+    command:
+      - python
+      - -m
+      - atlasflow.orchestration.superset
+    restart: "no"
 
   # ---------------------------------------------------------------------- MLOps
   mlflow:
@@ -446,6 +480,16 @@ services:
       ATLASFLOW_MLFLOW_TRACKING_URI: http://mlflow:5000
       ATLASFLOW_DATA_DIR: /opt/atlasflow/data
       ATLASFLOW_MODELS_DIR: /opt/atlasflow/models
+      ATLASFLOW_TRINO_URL: http://trino:8080
+      ATLASFLOW_TRINO_USER: admin
+      ATLASFLOW_FLINK_REST: http://flink-jobmanager:8081
+      ATLASFLOW_FLINK_SQL_GATEWAY: http://flink-sql-gateway:8083
+      ATLASFLOW_KAFKA_BOOTSTRAP: kafka:29092
+      ATLASFLOW_DEBEZIUM_URL: http://debezium:8083
+      ATLASFLOW_POSTGRES_DSN: postgresql://${POSTGRES_USER:-atlasflow}:${POSTGRES_PASSWORD:-atlasflow}@postgres:5432/${POSTGRES_DB:-atlasflow}
+      ATLASFLOW_RUSTFS_ENDPOINT: http://rustfs:9000
+      ATLASFLOW_RUSTFS_ACCESS_KEY: ${RUSTFS_ACCESS_KEY:-atlasflow}
+      ATLASFLOW_RUSTFS_SECRET_KEY: ${RUSTFS_SECRET_KEY:-atlasflow123}
       MLFLOW_TRACKING_URI: http://mlflow:5000
       MLFLOW_DISABLE_AGENT_HINT: "1"
     ports:
@@ -479,6 +523,8 @@ services:
       ATLASFLOW_MLFLOW_TRACKING_URI: http://mlflow:5000
       ATLASFLOW_DATA_DIR: /opt/atlasflow/data
       ATLASFLOW_MODELS_DIR: /opt/atlasflow/models
+      ATLASFLOW_PREDICTIONS_BACKEND: iceberg
+      ATLASFLOW_TRINO_URL: http://trino:8080
       MLFLOW_DISABLE_AGENT_HINT: "1"
     ports:
       - "${API_PORT:-8100}:8100"

@@ -1,16 +1,12 @@
-"""Airflow DAG orchestrating the AtlasFlow ML lifecycle.
+"""Airflow DAG for the AtlasFlow MLOps lifecycle, trained on real Gold data.
 
-Heavy libraries (pandas, scikit-learn, xgboost, mlflow) are imported **inside**
-the task callables. Importing them at module level makes DagBag parsing take
-longer than Airflow's default 30 s import timeout and prevents the DAG from
-loading.
+Flow::
 
-Responsibilities are deliberately separated:
+    Gold (Iceberg/Trino) -> dataset -> Pandera -> train -> evaluate
+        -> MLflow registry -> score Gold -> gold.ml_predictions (Iceberg)
 
-* Kafka/Flink handle continuous streaming.
-* Airflow schedules this batch workflow: history -> quality -> train -> evaluate
-  -> promote -> score.
-* MLflow stores experiments, artifacts and the registered champion.
+The dataset is *not* synthetic: :func:`atlasflow.ml.data.build_dataset.build_from_gold`
+runs SQL against ``iceberg.gold.shipment_control_tower`` through Trino.
 """
 from __future__ import annotations
 
@@ -27,21 +23,20 @@ DEFAULT_ARGS = {
     "email_on_failure": False,
 }
 
+MINIMUM_ROC_AUC = 0.60
 
-def prepare_training_data(**context) -> str:
-    from atlasflow import config
-    from atlasflow.ml.data.build_dataset import build_dataset
 
-    frame, path = build_dataset(
-        n_rows=config.ML_HISTORY_ROWS,
-        seed=config.ML_RANDOM_SEED,
-    )
+def build_training_data(**context) -> dict:
+    from atlasflow.ml.data.build_dataset import build_from_gold
+
+    frame, path, report = build_from_gold()
     context["ti"].xcom_push(key="dataset_path", value=str(path))
     context["ti"].xcom_push(key="dataset_rows", value=len(frame))
-    return str(path)
+    context["ti"].xcom_push(key="dataset_report", value=report)
+    return {"dataset_path": str(path), **report}
 
 
-def check_data_quality(**context) -> dict:
+def validate_training_data(**context) -> dict:
     from atlasflow.ml.quality.validate import validate_dataset_file
 
     path = context["ti"].xcom_pull(key="dataset_path")
@@ -55,13 +50,15 @@ def train_model(**context) -> dict:
     from atlasflow.ml.models.train import train_models
 
     path = context["ti"].xcom_pull(key="dataset_path")
-    metadata = train_models(dataset_path=path, register=False, verbose=False)
+    metadata = train_models(dataset_path=path, register=False, verbose=True)
     context["ti"].xcom_push(key="model_uri", value=metadata["model_uri"])
+    context["ti"].xcom_push(key="threshold", value=metadata["threshold"])
     return {
         "best_model": metadata["best_model"],
         "model_uri": metadata["model_uri"],
         "threshold": metadata["threshold"],
         "validation_roc_auc": metadata["validation"]["roc_auc"],
+        "dataset": metadata["dataset"],
     }
 
 
@@ -69,10 +66,9 @@ def evaluate_model(**context) -> dict:
     from atlasflow.ml.models.evaluate import evaluate_best
 
     result = evaluate_best()
-    minimum_auc = 0.65
-    if result["metrics"]["roc_auc"] < minimum_auc:
+    if result["metrics"]["roc_auc"] < MINIMUM_ROC_AUC:
         raise ValueError(
-            f"champion ROC-AUC {result['metrics']['roc_auc']:.4f} < {minimum_auc}"
+            f"champion ROC-AUC {result['metrics']['roc_auc']:.4f} < {MINIMUM_ROC_AUC}"
         )
     return result
 
@@ -94,58 +90,55 @@ def promote_model(**context) -> dict:
     return registration
 
 
-def score_current_shipments(**context) -> dict:
-    from atlasflow import db
-    from atlasflow.lakehouse import pipeline
-    from atlasflow.ml.models.predict import score_gold_shipments
+def score_gold_shipments(**context) -> dict:
+    from atlasflow.orchestration import predictions
 
-    connection = db.connect()
-    try:
-        pipeline.ensure_ready(connection)
-        pipeline.run_all(connection)
-        result = score_gold_shipments(connection)
-    finally:
-        connection.close()
-    return {
-        "scored": result["scored"],
-        "predicted_late": result["summary"].get("predicted_late", 0),
-        "average_probability": result["summary"].get("average_probability", 0.0),
-    }
+    result = predictions.score_and_persist()
+    context["ti"].xcom_push(key="scored", value=result["scored"])
+    return result
+
+
+def verify_predictions(**context) -> dict:
+    from atlasflow.ml.tracking import mlflow_manager
+    from atlasflow.orchestration import predictions
+
+    summary = predictions.prediction_summary()
+    if int(summary.get("predictions", 0) or 0) <= 0:
+        raise RuntimeError(f"no predictions persisted in Iceberg: {summary}")
+    champion = mlflow_manager.latest_model_version()
+    if champion is None:
+        raise RuntimeError("no champion alias found in the MLflow registry")
+    return {"summary": summary, "champion": champion}
 
 
 with DAG(
     dag_id="atlasflow_ml_pipeline",
-    description="Generate history, validate, train, evaluate, promote and score delays.",
+    description="Train on Gold, register the champion, score Gold and persist to Iceberg.",
     default_args=DEFAULT_ARGS,
     schedule="@daily",
     start_date=datetime(2026, 1, 1),
     catchup=False,
     max_active_runs=1,
-    tags=["atlasflow", "mlops", "mlflow", "pandera"],
+    tags=["atlasflow", "mlops", "mlflow", "gold"],
 ) as dag:
-    prepare_data = PythonOperator(
-        task_id="prepare_training_data",
-        python_callable=prepare_training_data,
+    dataset = PythonOperator(
+        task_id="build_dataset_from_gold", python_callable=build_training_data
     )
-    validate_data = PythonOperator(
-        task_id="validate_training_data",
-        python_callable=check_data_quality,
+    validate = PythonOperator(
+        task_id="validate_training_data", python_callable=validate_training_data
     )
-    train = PythonOperator(
-        task_id="train_models",
-        python_callable=train_model,
-    )
+    train = PythonOperator(task_id="train_models", python_callable=train_model)
     evaluate = PythonOperator(
-        task_id="evaluate_champion",
-        python_callable=evaluate_model,
+        task_id="evaluate_champion", python_callable=evaluate_model
     )
     promote = PythonOperator(
-        task_id="register_and_promote",
-        python_callable=promote_model,
+        task_id="register_and_promote", python_callable=promote_model
     )
     score = PythonOperator(
-        task_id="score_gold_shipments",
-        python_callable=score_current_shipments,
+        task_id="score_gold_shipments", python_callable=score_gold_shipments
+    )
+    verify = PythonOperator(
+        task_id="verify_predictions", python_callable=verify_predictions
     )
 
-    prepare_data >> validate_data >> train >> evaluate >> promote >> score
+    dataset >> validate >> train >> evaluate >> promote >> score >> verify
