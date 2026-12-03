@@ -1,15 +1,25 @@
 # AtlasFlow 2.0 — Real-Time AI Logistics Platform
 
-**Data Engineering + MLOps + Analytics with a single entry point:** `python atlasflow.py`.
+**Data Engineering + MLOps + Analytics with a single entry point:**
+`python atlasflow.py`.
+
+<p align="center">
+  <img
+    src="assets/atlasflow-architecture.png"
+    alt="AtlasFlow 2.0 Architecture"
+    width="100%"
+  />
+</p>
 
 This repository follows a real logistics use case:
 
-- CDC ingestion (PostgreSQL + Debezium + Kafka in Docker, SQLite triggers locally);
-- Bronze / Silver / Gold Lakehouse layers (Flink SQL + Iceberg + RustFS + Trino);
-- delay prediction with scikit-learn (Logistic Regression, Random Forest, XGBoost);
-- experiment tracking, model registry and `champion` alias with MLflow;
-- FastAPI serving and a server-rendered control-tower dashboard;
-- Pandera data-quality gates and an Airflow batch DAG;
+- CDC ingestion (PostgreSQL + Debezium + Kafka in Docker,
+  SQLite triggers locally);
+- Bronze / Silver / Gold Lakehouse layers;
+- Delay prediction with scikit-learn;
+- MLflow experiment tracking and model registry;
+- FastAPI serving and control-tower dashboard;
+- Pandera data-quality gates and Airflow;
 - Prometheus and Grafana observability.
 
 ## Quick start (local, no Docker)
