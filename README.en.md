@@ -5,7 +5,7 @@
 
 <p align="center">
   <img
-    src="assets/atlasflow-architecture.png"
+    src="assests/atlasflow-architecture.png"
     alt="AtlasFlow 2.0 Architecture"
     width="100%"
   />
