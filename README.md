@@ -14,7 +14,13 @@
 AtlasFlow suit des expéditions logistiques de bout en bout, détecte les risques **déjà observés**
 avec des règles métier, et **prédit les retards futurs** avec un modèle entraîné, versionné et servi
 via MLflow, scikit-learn et FastAPI.
-
+<p align="center">
+  <img
+    src="assests/atlasflow-architecture.png"
+    alt="AtlasFlow 2.0 Architecture"
+    width="100%"
+  />
+</p>
 Le projet se démontre **sans Docker** (SQLite + Python) et fournit une infrastructure **Docker
 Compose complète** pour exécuter la stack cible : PostgreSQL, Debezium, Kafka, Flink, Iceberg,
 RustFS, Trino, Superset, MLflow, Airflow, Prometheus et Grafana.
