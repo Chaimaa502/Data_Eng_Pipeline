@@ -65,7 +65,7 @@ def train_model(**context) -> dict:
 def evaluate_model(**context) -> dict:
     from atlasflow.ml.models.evaluate import evaluate_best
 
-    result = evaluate_best()
+    result = evaluate_best(prefer_local=True)
     if result["metrics"]["roc_auc"] < MINIMUM_ROC_AUC:
         raise ValueError(
             f"champion ROC-AUC {result['metrics']['roc_auc']:.4f} < {MINIMUM_ROC_AUC}"

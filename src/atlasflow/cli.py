@@ -820,6 +820,93 @@ def docker_up(
     raise typer.Exit(code=_compose(command))
 
 
+# Groups of services that are expected to run together.  Docker Desktop on a
+# 16 GB laptop only gets ~8 GB by default, so starting the 38 services of the
+# ``full`` profile freezes the engine.  ``docker stack <group>`` stops the
+# other groups first, which keeps the memory footprint predictable.
+_STACK_GROUPS: dict[str, tuple[str, ...]] = {
+    "ml": (
+        "postgres",
+        "rustfs",
+        "storage-init",
+        "iceberg-rest",
+        "trino",
+        "mlflow",
+        "airflow",
+        "api",
+        "dashboard",
+    ),
+    "core": (
+        "postgres",
+        "rustfs",
+        "storage-init",
+        "iceberg-rest",
+        "kafka",
+        "kafka-init",
+        "kafka-ui",
+        "debezium",
+        "debezium-init",
+        "flink-permissions",
+        "flink-jobmanager",
+        "flink-taskmanager",
+        "flink-sql-gateway",
+        "flink-supervisor",
+        "generator",
+        "trino",
+    ),
+    "bi": ("postgres", "rustfs", "storage-init", "iceberg-rest", "trino", "superset"),
+    "observability": ("prometheus", "grafana"),
+}
+_STACK_PROFILES: dict[str, str] = {
+    "ml": "ml",
+    "core": "core",
+    "bi": "core",
+    "observability": "observability",
+}
+
+
+@docker_app.command("stack")
+def docker_stack(
+    group: str = typer.Argument(
+        ...,
+        help="Service group to run: ml, core, bi or observability.",
+    ),
+    build: bool = typer.Option(False, "--build", help="Rebuild images first."),
+    keep_others: bool = typer.Option(
+        False,
+        "--keep-others",
+        help="Do not stop the services of the other groups.",
+    ),
+) -> None:
+    """Start one group of services and stop the conflicting ones.
+
+    Use ``ml`` for Airflow / MLflow / API / dashboard, ``core`` for
+    PostgreSQL -> Kafka -> Flink -> Iceberg -> Trino, ``bi`` for Superset and
+    ``observability`` for Grafana / Prometheus.  This avoids the 38-container
+    ``full`` profile that saturates Docker Desktop's memory.
+    """
+    if group not in _STACK_GROUPS:
+        typer.echo(
+            f"unknown group '{group}'. Choose one of: {', '.join(_STACK_GROUPS)}"
+        )
+        raise typer.Exit(code=2)
+
+    selected = set(_STACK_GROUPS[group])
+    everything = {name for services in _STACK_GROUPS.values() for name in services}
+    others = sorted(everything - selected)
+
+    if not keep_others and others:
+        typer.echo(f"stopping other groups: {' '.join(others)}")
+        _compose(["--profile", "full", "stop", *others])
+
+    command = ["--profile", _STACK_PROFILES[group], "up", "-d", "--remove-orphans"]
+    if build:
+        command.append("--build")
+    command.extend(_STACK_GROUPS[group])
+    typer.echo(f"starting group '{group}': {' '.join(_STACK_GROUPS[group])}")
+    raise typer.Exit(code=_compose(command))
+
+
 @docker_app.command("down")
 def docker_down(
     volumes: bool = typer.Option(False, "--volumes", help="Remove named volumes."),

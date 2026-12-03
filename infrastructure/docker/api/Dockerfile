@@ -12,14 +12,14 @@ RUN apt-get update \
 
 COPY pyproject.toml README.md ./
 COPY src ./src
-COPY atlasflow.py ./
 RUN pip install ".[ml,api,cli,postgres,streaming]"
 
-# The root ``atlasflow.py`` launcher shadows the installed package when the
-# working directory is /opt/atlasflow. This shim re-points ``atlasflow`` to
-# ``src/atlasflow`` so that ``uvicorn atlasflow.serving.api.main:app`` and
-# ``python -m atlasflow`` both resolve the real package.
-COPY atlasflow ./atlasflow
+# Do NOT copy the root ``atlasflow.py`` launcher into the image: when the
+# working directory is /opt/atlasflow, that module shadows the installed
+# ``atlasflow`` package and ``python -m atlasflow`` fails with
+# "ModuleNotFoundError: No module named 'atlasflow.cli'".
+# Put the real package first on the import path instead.
+ENV PYTHONPATH=/opt/atlasflow/src
 
 EXPOSE 8100
 HEALTHCHECK --interval=30s --timeout=5s --retries=5 \

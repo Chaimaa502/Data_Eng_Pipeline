@@ -84,17 +84,47 @@ de RustFS ; ils survivent donc aux redémarrages des conteneurs.
 
 ## 5. Docker Compose
 
+> **Mémoire Docker Desktop.** Le projet complet (`--profile full`, 38 conteneurs)
+> demande ~12 Go. Docker Desktop n'alloue par défaut que ~7,7 Go sur une machine
+> Windows de 16 Go, ce qui fige le moteur (`500 Internal Server Error`) et rend
+> Airflow / MLflow inaccessibles. Deux règles :
+>
+> 1. Allouer 11 Go à WSL/Docker dans `%USERPROFILE%\.wslconfig` :
+>
+>    ```ini
+>    [wsl2]
+>    memory=11GB
+>    swap=2GB
+>    ```
+>
+>    puis `wsl --shutdown` et relancer Docker Desktop.
+> 2. Ne jamais lancer `--profile full`. Utiliser les groupes ci-dessous ; la
+>    commande arrête automatiquement les groupes incompatibles.
+
 ```powershell
 python atlasflow.py docker config
-python atlasflow.py docker up --profile core
-python atlasflow.py docker up --profile ml
-python atlasflow.py docker up --profile observability
-python atlasflow.py docker up --profile full
+python atlasflow.py docker stack core          # PostgreSQL -> Kafka -> Flink -> Iceberg -> Trino
+python atlasflow.py docker stack ml            # Airflow + MLflow + API + dashboard (+ Trino)
+python atlasflow.py docker stack bi            # Superset (+ Trino)
+python atlasflow.py docker stack observability # Grafana + Prometheus
 python atlasflow.py docker ps
 python atlasflow.py docker logs mlflow --tail 200
 python atlasflow.py docker down
 python atlasflow.py docker down --volumes
 ```
+
+`docker stack <groupe>` stoppe d'abord les services des autres groupes, puis
+démarre le groupe demandé. Pour empiler volontairement deux groupes (si la
+mémoire le permet) : `python atlasflow.py docker stack ml --keep-others`.
+
+### Basculer entre les démos
+
+| Je veux montrer… | Commande | Interfaces |
+| --- | --- | --- |
+| Le pipeline temps réel | `python atlasflow.py docker stack core` | Flink 8081, Debezium 8083, Kafka UI 8090, Trino 8080, RustFS 9001 |
+| Airflow + MLflow + API | `python atlasflow.py docker stack ml` | Airflow 8085, MLflow 5000, API 8100, Dashboard 8000 |
+| Superset | `python atlasflow.py docker stack bi` | Superset 8088 |
+| Observabilité | `python atlasflow.py docker stack observability` | Grafana 3000, Prometheus 9090 |
 
 ### Ordre de démarrage
 
@@ -153,14 +183,21 @@ Réparer des livraisons marquées « delivered » avant leur date promise (Postg
 Gold, puis agrégat `delivery_performance`) :
 
 ```powershell
-python atlasflow.py pipeline repair-deliveries
+Get-Content sql\repair\premature_deliveries.sql -Raw |
+  docker compose exec -T postgres psql -U atlasflow -d atlasflow -v ON_ERROR_STOP=1
+
+# Laisser le supervisor Flink rejouer le batch, ou forcer un passage :
+docker compose run --rm --no-deps flink-supervisor `
+  python -m atlasflow streaming flink batch
 ```
 
-La commande est idempotente : elle déplace la date promise à `actual_delivery_at - offset`
-(offsets déterministes par `shipment_id`, bornés par `order_created_at`), applique la même
-règle à PostgreSQL via `psql` (`sql/repair/premature_deliveries.sql`) et laisse Flink propager
-la correction CDC vers Silver/Gold. Trino 452 ne peut pas `UPDATE`/`MERGE` ces tables Iceberg
-écrites par Flink (`ICEBERG_BAD_DATA`, equality deletes).
+La réparation est idempotente : elle déplace la date promise à `actual_delivery_at - offset`
+(offsets déterministes par `shipment_id`, bornés par `order_created_at`), puis Flink propage
+la correction CDC vers Silver et Gold. Trino 452 ne peut pas `UPDATE`/`MERGE` ces tables
+Iceberg écrites par Flink (`ICEBERG_BAD_DATA`, equality deletes). La commande
+`python atlasflow.py pipeline repair-deliveries` applique la même règle côté Python, mais son
+accès PostgreSQL nécessite un client `libpq` capable de décoder les messages localisés (utiliser
+`psql` dans le conteneur sur Windows).
 
 ### Enregistrer le connecteur Debezium
 
@@ -181,6 +218,10 @@ Invoke-RestMethod http://127.0.0.1:8083/connectors/atlasflow-postgres-connector/
 Les cinq DAGs vivent dans `orchestration/dags/` et utilisent les modules réutilisables
 `src/atlasflow/orchestration/` (client Trino, probes de services, jobs Flink, datasets Gold,
 qualité SQL, persistance des prédictions, bootstrap Superset).
+
+Le schéma complet (composants, flux, ports, DAGs, MLOps, commandes) est fourni dans
+`docs/AtlasFlow-Architecture.excalidraw` ; l'ouvrir sur <https://excalidraw.com> via
+« Open » pour le visualiser ou l'éditer.
 
 | DAG | Rôle | Planification |
 |---|---|---|

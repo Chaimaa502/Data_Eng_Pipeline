@@ -33,7 +33,15 @@ def _score(y_true, probability, threshold: float) -> dict[str, float]:
     }
 
 
-def load_model_for_evaluation() -> tuple[Any, str]:
+def load_model_for_evaluation(prefer_local: bool = False) -> tuple[Any, str]:
+    """Load the model to evaluate.
+
+    ``prefer_local`` is used by the Airflow DAG right after ``train_models``:
+    the freshly trained artefact is the one under evaluation, not the previous
+    champion (which may have been trained on another split).
+    """
+    if prefer_local and config.MODEL_PATH.is_file():
+        return joblib.load(config.MODEL_PATH), "local-joblib"
     try:
         return mlflow_manager.load_champion_model(), "mlflow-registry"
     except Exception:
@@ -44,12 +52,16 @@ def load_model_for_evaluation() -> tuple[Any, str]:
         )
 
 
-def evaluate_best(dataset_path: Path | None = None) -> dict[str, Any]:
+def evaluate_best(
+    dataset_path: Path | None = None,
+    *,
+    prefer_local: bool = False,
+) -> dict[str, Any]:
     metadata = mlflow_manager.read_metadata()
     frame = load_dataset(dataset_path)
     _, _, test = split_frames(frame)
     x_test, y_test = split_xy(test)
-    model, source = load_model_for_evaluation()
+    model, source = load_model_for_evaluation(prefer_local=prefer_local)
     probability = model.predict_proba(x_test)[:, 1]
     threshold = float(metadata.get("threshold", config.ML_DEFAULT_THRESHOLD))
     metrics = _score(y_test, probability, threshold)
